@@ -1,0 +1,707 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Nodewright wire protocol (ADRs 0004–0006).
+//!
+//! - [`ClientMsg`] goes up the control stream: the handshake, then commands.
+//! - [`ServerMsg`] comes down a reliable ordered stream: the handshake reply,
+//!   lobby updates, a keyframe on join, then a delta per snapshot.
+//! - [`DroneFrame`]s come down as datagrams. They're unreliable and each one
+//!   supersedes the last.
+//!
+//! Everything is postcard-encoded. On streams each message is prefixed by its
+//! length ([`frame`] / [`Deframer`]).
+//!
+//! [`Publisher`] turns a running [`sim::World`] into these messages on the
+//! server. [`Mirror`] rebuilds what the client needs to draw from them.
+
+use serde::{Deserialize, Serialize};
+use sim::{Cell, Command, DroneKind, NodeState, PlayerId, Point, World, cell, pt};
+
+pub const PROTOCOL_MAJOR: u16 = 0;
+pub const PROTOCOL_MINOR: u16 = 1;
+/// ALPN token for QUIC connections.
+pub const ALPN: &[u8] = b"nodewright/0";
+/// Positions travel in 1/64 of a cell.
+pub const POS_DIV: i32 = sim::geom::UNIT / 64;
+/// Drone frames are split so each datagram stays well under a typical MTU.
+pub const DRONES_PER_DATAGRAM: usize = 80;
+
+// ---------- client to server ----------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientMsg {
+    Hello {
+        major: u16,
+        minor: u16,
+        build: String,
+        name: String,
+    },
+    Command(Cmd),
+    /// Leaving on purpose (as opposed to a dropped connection).
+    Leave,
+}
+
+/// A command as it travels: the same intents as [`sim::Command`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cmd {
+    PlaceNode { x: u16, y: u16 },
+    Spawn { kind: u8, x: u16, y: u16 },
+}
+
+impl Cmd {
+    pub fn to_sim(self) -> Option<Command> {
+        Some(match self {
+            Cmd::PlaceNode { x, y } => Command::PlaceNode { at: pt(x, y) },
+            Cmd::Spawn { kind, x, y } => Command::Spawn {
+                kind: kind_from(kind)?,
+                at: cell(x, y),
+            },
+        })
+    }
+    pub fn from_sim(c: Command) -> Cmd {
+        match c {
+            Command::PlaceNode { at } => Cmd::PlaceNode { x: at.x, y: at.y },
+            Command::Spawn { kind, at } => Cmd::Spawn {
+                kind: kind_to(kind),
+                x: at.x,
+                y: at.y,
+            },
+        }
+    }
+}
+
+pub fn kind_to(k: DroneKind) -> u8 {
+    match k {
+        DroneKind::Rigger => 0,
+        DroneKind::Lancer => 1,
+        DroneKind::Sapper => 2,
+    }
+}
+pub fn kind_from(k: u8) -> Option<DroneKind> {
+    Some(match k {
+        0 => DroneKind::Rigger,
+        1 => DroneKind::Lancer,
+        2 => DroneKind::Sapper,
+        _ => return None,
+    })
+}
+
+// ---------- server to client ----------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServerMsg {
+    Welcome(Welcome),
+    /// The connection is refused or ended, with a reason to show.
+    Refused {
+        reason: String,
+    },
+    Lobby(Lobby),
+    Keyframe(Structure),
+    Delta(Structure),
+    /// One of this client's commands was refused by the rules.
+    Rejected {
+        cmd: Cmd,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub major: u16,
+    pub minor: u16,
+    /// Which seat this client plays.
+    pub you: PlayerId,
+    pub ruleset_id: String,
+    pub ruleset_hash: u64,
+    pub w: u16,
+    pub h: u16,
+    pub tick_hz: u32,
+    pub snapshot_hz: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lobby {
+    pub seats: Vec<SeatView>,
+    /// Milliseconds until the match starts, once every seat is filled.
+    pub starts_in_ms: Option<u32>,
+    pub started: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatView {
+    pub name: String,
+    pub ai: bool,
+    pub taken: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeView {
+    pub owner: PlayerId,
+    /// 0 unpowered, 1 powered, 2 dark.
+    pub state: u8,
+    /// Rigger progress towards powering, 0–255.
+    pub power: u8,
+    /// Sapper progress towards knocking it out, 0–255.
+    pub sap: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerView {
+    pub id: PlayerId,
+    pub alive: bool,
+    /// Milli-units.
+    pub energy: i64,
+    pub integrity: i32,
+    pub cells_owned: u32,
+    pub shards: u32,
+    pub core: (u16, u16),
+}
+
+/// What happened, for effects and alerts. Mirrors [`sim::Event`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventView {
+    Claimed { player: PlayerId, x: u16, y: u16 },
+    Released { player: PlayerId, x: u16, y: u16 },
+    NodePowered { x: u16, y: u16 },
+    NodeDark { x: u16, y: u16 },
+    NodeRemoved { x: u16, y: u16 },
+    DroneLost { id: u32 },
+    ShardAppeared { x: u16, y: u16 },
+    ShardCollected { player: PlayerId, x: u16, y: u16 },
+    Eliminated { player: PlayerId },
+    MatchOver { player: Option<PlayerId>, by: u8 },
+}
+
+impl EventView {
+    pub fn from_sim(e: &sim::Event) -> EventView {
+        use sim::Event as E;
+        match *e {
+            E::Claimed { player, cell: c } => EventView::Claimed {
+                player,
+                x: c.x,
+                y: c.y,
+            },
+            E::Released { player, cell: c } => EventView::Released {
+                player,
+                x: c.x,
+                y: c.y,
+            },
+            E::NodePowered { at } => EventView::NodePowered { x: at.x, y: at.y },
+            E::NodeDark { at } => EventView::NodeDark { x: at.x, y: at.y },
+            E::NodeRemoved { at } => EventView::NodeRemoved { x: at.x, y: at.y },
+            E::DroneLost { id } => EventView::DroneLost { id },
+            E::ShardAppeared { cell: c } => EventView::ShardAppeared { x: c.x, y: c.y },
+            E::ShardCollected { player, cell: c } => EventView::ShardCollected {
+                player,
+                x: c.x,
+                y: c.y,
+            },
+            E::Eliminated { player } => EventView::Eliminated { player },
+            E::MatchOver { player, by } => EventView::MatchOver {
+                player,
+                by: by as u8,
+            },
+        }
+    }
+}
+
+/// Board structure: a full keyframe or the changes since the previous one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Structure {
+    pub tick: u32,
+    /// Lattice point index (`y * (w + 1) + x`) and its node, or None if removed.
+    pub nodes: Vec<(u32, Option<NodeView>)>,
+    /// Cell owners. In a keyframe: run-length `(owner, count)` over all cells.
+    /// In a delta: `(cell index, owner)` for changed cells.
+    pub cells: Vec<(u32, Option<PlayerId>)>,
+    /// Cell indices whose shard flag flipped (in a keyframe: cells with a shard).
+    pub shards: Vec<u32>,
+    pub players: Vec<PlayerView>,
+    pub events: Vec<EventView>,
+    /// Winner (None = draw) and how, once the match is over.
+    pub result: Option<(Option<PlayerId>, u8)>,
+}
+
+/// Drone positions at one tick. Big frames are split into `parts`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroneFrame {
+    pub tick: u32,
+    pub part: u16,
+    pub parts: u16,
+    pub drones: Vec<DroneView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroneView {
+    pub id: u32,
+    pub owner: PlayerId,
+    pub kind: u8,
+    /// Position in 1/64 cell.
+    pub x: u16,
+    pub y: u16,
+    /// Health as a fraction of full, 0–255.
+    pub hp: u8,
+}
+
+// ---------- encoding ----------
+
+#[derive(Debug)]
+pub struct DecodeError(pub String);
+
+pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
+    postcard::to_stdvec(msg).expect("protocol types always serialize")
+}
+
+pub fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, DecodeError> {
+    postcard::from_bytes(bytes).map_err(|e| DecodeError(e.to_string()))
+}
+
+/// A length-prefixed frame for a stream: 4-byte little-endian length, then the message.
+pub fn frame<T: Serialize>(msg: &T) -> Vec<u8> {
+    let body = encode(msg);
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Largest stream frame we accept (a keyframe of a 256×256 board is far smaller).
+pub const MAX_FRAME: usize = 8 << 20;
+
+/// Splits a byte stream back into frames.
+#[derive(Default)]
+pub struct Deframer {
+    buf: Vec<u8>,
+}
+
+impl Deframer {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+    /// The next complete frame body, if one has arrived.
+    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, DecodeError> {
+        if self.buf.len() < 4 {
+            return Ok(None);
+        }
+        let len = u32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
+        if len > MAX_FRAME {
+            return Err(DecodeError(format!("frame of {len} bytes is too large")));
+        }
+        if self.buf.len() < 4 + len {
+            return Ok(None);
+        }
+        let body = self.buf[4..4 + len].to_vec();
+        self.buf.drain(..4 + len);
+        Ok(Some(body))
+    }
+}
+
+// ---------- server side: world -> messages ----------
+
+fn node_view(rules: &sim::Ruleset, n: &sim::world::Node) -> NodeView {
+    let frac = |work: u32, ms: u32| {
+        (u64::from(work) * 255 / u64::from(rules.ticks(ms).max(1))).min(255) as u8
+    };
+    NodeView {
+        owner: n.owner,
+        state: match n.state {
+            NodeState::Unpowered => 0,
+            NodeState::Powered => 1,
+            NodeState::Dark => 2,
+        },
+        power: frac(n.power_work, rules.power_ms),
+        sap: frac(n.sap_work, rules.sap_ms),
+    }
+}
+
+fn player_views(w: &World) -> Vec<PlayerView> {
+    w.players
+        .iter()
+        .map(|p| PlayerView {
+            id: p.id,
+            alive: p.alive,
+            energy: p.energy,
+            integrity: p.integrity,
+            cells_owned: p.cells_owned,
+            shards: p.shards,
+            core: (p.core.x, p.core.y),
+        })
+        .collect()
+}
+
+fn quantize(v: i32) -> u16 {
+    ((v + POS_DIV / 2) / POS_DIV).clamp(0, i32::from(u16::MAX)) as u16
+}
+
+/// Builds snapshots on the server. It keeps a copy of what it last sent, so
+/// each delta is exactly the change since the previous snapshot.
+pub struct Publisher {
+    w: u16,
+    h: u16,
+    nodes: Vec<Option<NodeView>>,
+    cells: Vec<Option<PlayerId>>,
+    shards: Vec<bool>,
+    events: Vec<EventView>,
+    result_sent: bool,
+}
+
+impl Publisher {
+    pub fn new(world: &World) -> Publisher {
+        let n_pts = (usize::from(world.w) + 1) * (usize::from(world.h) + 1);
+        let n_cells = usize::from(world.w) * usize::from(world.h);
+        Publisher {
+            w: world.w,
+            h: world.h,
+            nodes: vec![None; n_pts],
+            cells: vec![None; n_cells],
+            shards: vec![false; n_cells],
+            events: Vec::new(),
+            result_sent: false,
+        }
+    }
+
+    /// Call after every tick: events are gathered until the next snapshot.
+    pub fn collect_events(&mut self, world: &World) {
+        self.events
+            .extend(world.events.iter().map(EventView::from_sim));
+    }
+
+    /// The changes since the last call (the first call returns everything
+    /// that differs from an empty board).
+    pub fn delta(&mut self, world: &World) -> Structure {
+        let mut s = Structure {
+            tick: world.tick,
+            players: player_views(world),
+            ..Structure::default()
+        };
+        let wp = u32::from(self.w) + 1;
+        for y in 0..=self.h {
+            for x in 0..=self.w {
+                let i = (u32::from(y) * wp + u32::from(x)) as usize;
+                let now = world.node(pt(x, y)).map(|n| node_view(&world.rules, n));
+                if now != self.nodes[i] {
+                    self.nodes[i] = now;
+                    s.nodes.push((i as u32, now));
+                }
+            }
+        }
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = usize::from(y) * usize::from(self.w) + usize::from(x);
+                let c = cell(x, y);
+                let owner = world.owner(c);
+                if owner != self.cells[i] {
+                    self.cells[i] = owner;
+                    s.cells.push((i as u32, owner));
+                }
+                let shard = world.shard_at(c);
+                if shard != self.shards[i] {
+                    self.shards[i] = shard;
+                    s.shards.push(i as u32);
+                }
+            }
+        }
+        s.events = std::mem::take(&mut self.events);
+        if let Some((p, by)) = world.result
+            && !self.result_sent
+        {
+            s.result = Some((p, by as u8));
+            self.result_sent = true;
+        }
+        s
+    }
+
+    /// A full keyframe of what was last published (for a client joining now).
+    /// Call it right after [`delta`](Self::delta) so it matches what others have.
+    pub fn keyframe(&self, world: &World) -> Structure {
+        let mut s = Structure {
+            tick: world.tick,
+            players: player_views(world),
+            ..Structure::default()
+        };
+        for (i, n) in self.nodes.iter().enumerate() {
+            if n.is_some() {
+                s.nodes.push((i as u32, *n));
+            }
+        }
+        let mut run: Option<(Option<PlayerId>, u32)> = None;
+        for &c in &self.cells {
+            match run.as_mut() {
+                Some((o, k)) if *o == c => *k += 1,
+                _ => {
+                    if let Some((o, k)) = run.take() {
+                        s.cells.push((k, o));
+                    }
+                    run = Some((c, 1));
+                }
+            }
+        }
+        if let Some((o, k)) = run {
+            s.cells.push((k, o));
+        }
+        s.shards = (0..self.shards.len() as u32)
+            .filter(|&i| self.shards[i as usize])
+            .collect();
+        s.result = world.result.map(|(p, by)| (p, by as u8));
+        s
+    }
+
+    /// Drone positions for the datagram channel, split into parts.
+    pub fn drone_frames(world: &World) -> Vec<DroneFrame> {
+        let views: Vec<DroneView> = world
+            .drones
+            .iter()
+            .map(|d| {
+                let max = world.rules.spec(d.kind).hp.max(1);
+                DroneView {
+                    id: d.id,
+                    owner: d.owner,
+                    kind: kind_to(d.kind),
+                    x: quantize(d.pos.x),
+                    y: quantize(d.pos.y),
+                    hp: (i64::from(d.hp.max(0)) * 255 / i64::from(max)).min(255) as u8,
+                }
+            })
+            .collect();
+        let chunks: Vec<&[DroneView]> = if views.is_empty() {
+            vec![&[][..]]
+        } else {
+            views.chunks(DRONES_PER_DATAGRAM).collect()
+        };
+        let parts = chunks.len() as u16;
+        chunks
+            .into_iter()
+            .enumerate()
+            .map(|(k, c)| DroneFrame {
+                tick: world.tick,
+                part: k as u16,
+                parts,
+                drones: c.to_vec(),
+            })
+            .collect()
+    }
+}
+
+// ---------- client side: messages -> what to draw ----------
+
+/// One drone as the client knows it: the last two samples, for interpolation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DroneTrack {
+    pub owner: PlayerId,
+    pub kind: u8,
+    pub hp: u8,
+    /// (tick, x, y) in 1/64 cell, older first.
+    pub prev: (u32, u16, u16),
+    pub cur: (u32, u16, u16),
+}
+
+/// The client's copy of the match: enough to draw it and to preview moves.
+#[derive(Clone, Debug)]
+pub struct Mirror {
+    pub w: u16,
+    pub h: u16,
+    /// Tick of the latest structure applied.
+    pub tick: u32,
+    pub nodes: Vec<Option<NodeView>>,
+    pub cells: Vec<Option<PlayerId>>,
+    pub shards: Vec<bool>,
+    pub players: Vec<PlayerView>,
+    pub drones: std::collections::BTreeMap<u32, DroneTrack>,
+    /// Tick of the latest drone frame.
+    pub drone_tick: u32,
+    pub result: Option<(Option<PlayerId>, u8)>,
+    /// Events received since the caller last drained them.
+    pub events: Vec<EventView>,
+    pending: Vec<DroneFrame>,
+}
+
+impl Mirror {
+    pub fn new(w: u16, h: u16) -> Mirror {
+        let n_pts = (usize::from(w) + 1) * (usize::from(h) + 1);
+        let n_cells = usize::from(w) * usize::from(h);
+        Mirror {
+            w,
+            h,
+            tick: 0,
+            nodes: vec![None; n_pts],
+            cells: vec![None; n_cells],
+            shards: vec![false; n_cells],
+            players: Vec::new(),
+            drones: Default::default(),
+            drone_tick: 0,
+            result: None,
+            events: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn point_index(&self, x: u16, y: u16) -> usize {
+        usize::from(y) * (usize::from(self.w) + 1) + usize::from(x)
+    }
+    pub fn cell_index(&self, x: u16, y: u16) -> usize {
+        usize::from(y) * usize::from(self.w) + usize::from(x)
+    }
+    pub fn node(&self, x: u16, y: u16) -> Option<NodeView> {
+        self.nodes.get(self.point_index(x, y)).copied().flatten()
+    }
+    pub fn owner(&self, x: u16, y: u16) -> Option<PlayerId> {
+        self.cells.get(self.cell_index(x, y)).copied().flatten()
+    }
+
+    pub fn apply_keyframe(&mut self, s: &Structure) {
+        self.nodes.iter_mut().for_each(|n| *n = None);
+        for &(i, n) in &s.nodes {
+            if let Some(slot) = self.nodes.get_mut(i as usize) {
+                *slot = n;
+            }
+        }
+        let mut k = 0usize;
+        for &(run, owner) in &s.cells {
+            for _ in 0..run {
+                if let Some(c) = self.cells.get_mut(k) {
+                    *c = owner;
+                }
+                k += 1;
+            }
+        }
+        self.shards.iter_mut().for_each(|b| *b = false);
+        for &i in &s.shards {
+            if let Some(b) = self.shards.get_mut(i as usize) {
+                *b = true;
+            }
+        }
+        self.finish(s);
+    }
+
+    pub fn apply_delta(&mut self, s: &Structure) {
+        for &(i, n) in &s.nodes {
+            if let Some(slot) = self.nodes.get_mut(i as usize) {
+                *slot = n;
+            }
+        }
+        for &(i, owner) in &s.cells {
+            if let Some(c) = self.cells.get_mut(i as usize) {
+                *c = owner;
+            }
+        }
+        for &i in &s.shards {
+            if let Some(b) = self.shards.get_mut(i as usize) {
+                *b = !*b;
+            }
+        }
+        self.finish(s);
+    }
+
+    fn finish(&mut self, s: &Structure) {
+        self.tick = s.tick;
+        self.players = s.players.clone();
+        self.events.extend_from_slice(&s.events);
+        if s.result.is_some() {
+            self.result = s.result;
+        }
+    }
+
+    /// Apply one datagram. Positions update as parts arrive; drones missing
+    /// from a *complete* newer frame are dropped.
+    pub fn apply_drones(&mut self, f: DroneFrame) {
+        if f.tick < self.drone_tick {
+            return; // stale datagram
+        }
+        for d in &f.drones {
+            let sample = (f.tick, d.x, d.y);
+            match self.drones.get_mut(&d.id) {
+                Some(t) if t.cur.0 < f.tick => {
+                    t.prev = t.cur;
+                    t.cur = sample;
+                    t.hp = d.hp;
+                }
+                Some(t) => t.hp = d.hp,
+                None => {
+                    self.drones.insert(
+                        d.id,
+                        DroneTrack {
+                            owner: d.owner,
+                            kind: d.kind,
+                            hp: d.hp,
+                            prev: sample,
+                            cur: sample,
+                        },
+                    );
+                }
+            }
+        }
+        self.drone_tick = f.tick;
+        self.pending.retain(|p| p.tick == f.tick);
+        let parts = f.parts;
+        self.pending.push(f);
+        let have = self.pending.len();
+        if have == usize::from(parts) {
+            let alive: std::collections::BTreeSet<u32> = self
+                .pending
+                .iter()
+                .flat_map(|p| p.drones.iter().map(|d| d.id))
+                .collect();
+            self.drones.retain(|id, _| alive.contains(id));
+            self.pending.clear();
+        }
+    }
+
+    /// A drone's position (in cells) at fractional `tick`, interpolated
+    /// between its last two samples and clamped to them.
+    pub fn drone_pos(t: &DroneTrack, tick: f64) -> (f64, f64) {
+        #![allow(clippy::float_arithmetic)]
+        let (t0, x0, y0) = t.prev;
+        let (t1, x1, y1) = t.cur;
+        let a = if t1 > t0 {
+            ((tick - f64::from(t0)) / f64::from(t1 - t0)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let s = f64::from(sim::geom::UNIT) / f64::from(POS_DIV);
+        let x = (f64::from(x0) + (f64::from(x1) - f64::from(x0)) * a) / s;
+        let y = (f64::from(y0) + (f64::from(y1) - f64::from(y0)) * a) / s;
+        (x, y)
+    }
+
+    /// A `sim::World` holding this mirror's nodes and claims, for local
+    /// previews ("would placing here close a loop?"). Drones and energy are
+    /// not included.
+    pub fn preview_world(&self, rules: sim::Ruleset) -> Option<World> {
+        let cores: Vec<Cell> = self
+            .players
+            .iter()
+            .map(|p| cell(p.core.0, p.core.1))
+            .collect();
+        if cores.is_empty() {
+            return None;
+        }
+        let mut w = World::new(rules, self.w, self.h, 0, &cores);
+        w.clear_board();
+        for y in 0..=self.h {
+            for x in 0..=self.w {
+                if let Some(n) = self.node(x, y) {
+                    let st = match n.state {
+                        1 => NodeState::Powered,
+                        2 => NodeState::Dark,
+                        _ => NodeState::Unpowered,
+                    };
+                    w.force_node(pt(x, y), n.owner, st);
+                }
+            }
+        }
+        for y in 0..self.h {
+            for x in 0..self.w {
+                w.force_owner(cell(x, y), self.owner(x, y));
+            }
+        }
+        for p in &self.players {
+            w.players[usize::from(p.id)].energy = p.energy;
+            w.players[usize::from(p.id)].alive = p.alive;
+        }
+        Some(w)
+    }
+}
+
+/// The point index used in [`Structure::nodes`] for a board of width `w`.
+pub fn point_index(w: u16, p: Point) -> u32 {
+    u32::from(p.y) * (u32::from(w) + 1) + u32::from(p.x)
+}

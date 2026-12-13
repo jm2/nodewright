@@ -1,0 +1,18 @@
+[package]
+name = "client"
+description = "Nodewright game client (Bevy)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nodewright"
+path = "src/main.rs"
+
+[dependencies]
+bevy = "0.20"
+
+# Rendering code is float maths by nature, so the client doesn't take the
+# workspace's float_arithmetic ban (that guards the deterministic sim).
+[lints.clippy]

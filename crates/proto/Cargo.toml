@@ -1,0 +1,18 @@
+[package]
+name = "proto"
+description = "Nodewright network protocol: messages, encoding and the client's world mirror"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim = { path = "../sim" }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+ai = { path = "../ai" }

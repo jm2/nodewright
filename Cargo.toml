@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/ai", "crates/tools"]
+members = ["crates/sim", "crates/ai", "crates/tools", "crates/proto", "crates/net", "crates/client"]
 
 [workspace.package]
 version = "0.0.1"
@@ -11,3 +11,11 @@ publish = false
 
 [workspace.lints.clippy]
 float_arithmetic = "deny"
+
+# Dependencies (Bevy above all) are slow unoptimised; our own code builds
+# quickly at opt-level 1.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

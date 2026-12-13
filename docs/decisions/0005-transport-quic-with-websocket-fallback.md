@@ -34,3 +34,22 @@ later.
   story.
 - WebSocket fallback games lose unreliable delivery, which is acceptable
   because the deltas are small.
+
+## Implementation notes (2026-12-13)
+
+- The `net` crate implements the QUIC path. The WebSocket fallback is not
+  built yet.
+- Crypto is one stack: rustls with its default **aws-lc-rs** provider, used
+  by quinn, rcgen and our fingerprint verifier.
+  - rustls 0.23.48 deprecated its *ring* provider, which lacks post-quantum
+    key exchange.
+  - aws-lc-rs needs cmake and a C compiler to build. It supports Android and
+    iOS.
+- Server to client:
+  - Handshake replies (`Welcome`/`Refused`) go back on the control stream.
+  - Lobby, keyframe, delta and rejection messages go on a server-opened
+    unidirectional stream.
+  - Drone frames go as datagrams.
+- The world stream is reliable and ordered, so each delta is taken against
+  the previous snapshot. Per-client acks aren't needed until fog of war
+  makes deltas differ per client.

@@ -2,12 +2,14 @@
 //! Match state and the fixed-tick update.
 //!
 //! The tick runs in a fixed order:
-//! 1. commands (in the order given);
-//! 2. drones (by id);
+//! 1. commands, players in the tick's rotating turn order ([`World::turn_order`]);
+//! 2. drones (in spawn order);
 //! 3. dark-node timers;
-//! 4. claims for players whose nodes changed (by player id);
+//! 4. claims for players whose walls changed, in turn order, plus a second
+//!    pass if a release left neutral cells inside someone's walls;
 //! 5. core integrity and elimination;
-//! 6. income.
+//! 6. income;
+//! 7. the match result (last standing, dominion, time limit).
 
 use std::collections::VecDeque;
 
@@ -241,6 +243,32 @@ impl World {
 
     /// Put a shard on a cell directly. For tests and tools only.
     #[doc(hidden)]
+    /// Empty the board: no nodes, claims, shards or drones (players stay).
+    /// With [`force_node`](Self::force_node) and [`force_owner`](Self::force_owner)
+    /// this rebuilds a world from a client's mirror, for local previews.
+    pub fn clear_board(&mut self) {
+        self.nodes.iter_mut().for_each(|n| *n = None);
+        self.cells.iter_mut().for_each(|c| *c = None);
+        self.shards.iter_mut().for_each(|s| *s = false);
+        self.drones.clear();
+        self.dirty.iter_mut().for_each(|d| *d = false);
+        for p in &mut self.players {
+            p.cells_owned = 0;
+        }
+    }
+
+    /// Set a cell's owner directly, keeping the owned-cell counts right.
+    pub fn force_owner(&mut self, c: Cell, owner: Option<PlayerId>) {
+        let i = self.cidx(c);
+        if let Some(o) = self.cells[i] {
+            self.players[usize::from(o)].cells_owned -= 1;
+        }
+        if let Some(o) = owner {
+            self.players[usize::from(o)].cells_owned += 1;
+        }
+        self.cells[i] = owner;
+    }
+
     pub fn force_shard(&mut self, c: Cell) {
         let i = self.cidx(c);
         self.shards[i] = true;

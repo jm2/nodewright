@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A client mirror fed through the encoded protocol must match the server's world.
+
+use proto::{
+    Deframer, DroneFrame, DroneView, Mirror, Publisher, ServerMsg, Structure, decode, encode, frame,
+};
+use sim::{NodeState, Ruleset, World, cell, pt};
+
+fn assert_matches(m: &Mirror, w: &World) {
+    for y in 0..=w.h {
+        for x in 0..=w.w {
+            let want = w.node(pt(x, y)).map(|n| {
+                let st = match n.state {
+                    NodeState::Unpowered => 0,
+                    NodeState::Powered => 1,
+                    NodeState::Dark => 2,
+                };
+                (n.owner, st)
+            });
+            let got = m.node(x, y).map(|n| (n.owner, n.state));
+            assert_eq!(got, want, "node at ({x},{y})");
+        }
+    }
+    for y in 0..w.h {
+        for x in 0..w.w {
+            assert_eq!(m.owner(x, y), w.owner(cell(x, y)), "cell ({x},{y})");
+            assert_eq!(
+                m.shards[m.cell_index(x, y)],
+                w.shard_at(cell(x, y)),
+                "shard ({x},{y})"
+            );
+        }
+    }
+    for p in &w.players {
+        let v = &m.players[usize::from(p.id)];
+        assert_eq!(
+            (v.alive, v.energy, v.cells_owned, v.shards),
+            (p.alive, p.energy, p.cells_owned, p.shards)
+        );
+    }
+    assert_eq!(m.tick, w.tick);
+}
+
+/// Round-trip a message through bytes, as the network would.
+fn wire(s: &Structure, key: bool) -> Structure {
+    let msg = if key {
+        ServerMsg::Keyframe(s.clone())
+    } else {
+        ServerMsg::Delta(s.clone())
+    };
+    match decode::<ServerMsg>(&encode(&msg)).unwrap() {
+        ServerMsg::Keyframe(s) | ServerMsg::Delta(s) => s,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn mirrors_track_a_real_match_including_a_late_joiner() {
+    let rules = Ruleset::default();
+    let starts = sim::maps::ring_starts(16, 16, 3, rules.core_size);
+    let mut world = World::new(rules, 16, 16, 11, &starts);
+    let mut ais: Vec<ai::Expander> = (0..3).map(|p| ai::Expander::new(p, 11)).collect();
+    let mut publisher = Publisher::new(&world);
+    let mut early = Mirror::new(16, 16);
+    early.apply_keyframe(&wire(&publisher.keyframe(&world), true));
+    let mut late: Option<Mirror> = None;
+
+    for t in 0..60 * 90 {
+        let mut cmds = Vec::new();
+        for a in &mut ais {
+            for c in a.think(&world) {
+                cmds.push((a.me, c));
+            }
+        }
+        world.step(&cmds);
+        publisher.collect_events(&world);
+        if t % 2 == 1 {
+            // A 30 Hz snapshot.
+            let d = wire(&publisher.delta(&world), false);
+            early.apply_delta(&d);
+            if let Some(m) = late.as_mut() {
+                m.apply_delta(&d);
+            }
+            if t == 60 * 40 + 1 {
+                let mut m = Mirror::new(16, 16);
+                m.apply_keyframe(&wire(&publisher.keyframe(&world), true));
+                late = Some(m);
+            }
+            assert_matches(&early, &world);
+        }
+    }
+    assert!(world.nodes().count() > 30, "the match should have grown");
+    assert!(!early.events.is_empty());
+    assert_matches(late.as_ref().unwrap(), &world);
+}
+
+fn dv(id: u32, x: u16) -> DroneView {
+    DroneView {
+        id,
+        owner: 0,
+        kind: 0,
+        x,
+        y: 0,
+        hp: 255,
+    }
+}
+
+#[test]
+fn drone_frames_split_and_drop_only_on_a_complete_frame() {
+    let mut m = Mirror::new(4, 4);
+    m.apply_drones(DroneFrame {
+        tick: 10,
+        part: 0,
+        parts: 1,
+        drones: vec![dv(1, 0), dv(2, 0)],
+    });
+    assert_eq!(m.drones.len(), 2);
+    // Tick 12 in two parts: part 0 has drone 1 only. Drone 2 must survive
+    // until the frame is complete.
+    m.apply_drones(DroneFrame {
+        tick: 12,
+        part: 0,
+        parts: 2,
+        drones: vec![dv(1, 64)],
+    });
+    assert_eq!(m.drones.len(), 2);
+    m.apply_drones(DroneFrame {
+        tick: 12,
+        part: 1,
+        parts: 2,
+        drones: vec![],
+    });
+    assert_eq!(
+        m.drones.len(),
+        1,
+        "drone 2 is gone once tick 12 is complete"
+    );
+    // Interpolation runs between the last two samples (x 0 -> 64 = one cell).
+    let t = m.drones[&1];
+    let (x, _) = Mirror::drone_pos(&t, 11.0);
+    assert!((x - 0.5).abs() < 1e-9);
+    // A stale datagram is ignored.
+    m.apply_drones(DroneFrame {
+        tick: 11,
+        part: 0,
+        parts: 1,
+        drones: vec![],
+    });
+    assert_eq!(m.drones.len(), 1);
+}
+
+#[test]
+fn deframer_reassembles_split_and_joined_frames() {
+    let a = frame(&ServerMsg::Refused {
+        reason: "full".into(),
+    });
+    let b = frame(&ServerMsg::Refused {
+        reason: "x".repeat(300),
+    });
+    let bytes: Vec<u8> = a.iter().chain(b.iter()).copied().collect();
+    let mut d = Deframer::default();
+    let mut got = Vec::new();
+    for chunk in bytes.chunks(7) {
+        d.push(chunk);
+        while let Some(f) = d.next_frame().unwrap() {
+            got.push(decode::<ServerMsg>(&f).unwrap());
+        }
+    }
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[1],
+        ServerMsg::Refused {
+            reason: "x".repeat(300)
+        }
+    );
+}
+
+#[test]
+fn preview_world_rebuilds_claims_from_the_mirror() {
+    let rules = Ruleset::default();
+    let world = World::new(rules.clone(), 12, 12, 1, &[cell(1, 1), cell(9, 9)]);
+    let mut p = Publisher::new(&world);
+    let mut m = Mirror::new(12, 12);
+    m.apply_keyframe(&{
+        p.delta(&world);
+        p.keyframe(&world)
+    });
+    let w = m.preview_world(rules).unwrap();
+    for y in 0..12 {
+        for x in 0..12 {
+            assert_eq!(w.owner(cell(x, y)), world.owner(cell(x, y)));
+        }
+    }
+    assert_eq!(w.share_permille(0), world.share_permille(0));
+}

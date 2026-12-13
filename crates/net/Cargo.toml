@@ -1,0 +1,28 @@
+[package]
+name = "net"
+description = "Nodewright networking: the authoritative server library, QUIC transport, LAN discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nodewright-server"
+path = "src/bin/server.rs"
+
+[dependencies]
+sim = { path = "../sim" }
+ai = { path = "../ai" }
+proto = { path = "../proto" }
+# One crypto stack: rustls with its default aws-lc-rs provider (post-quantum key
+# exchange), for both quinn and our own certificate pinning.
+quinn = { version = "0.11", default-features = false, features = ["log", "runtime-tokio", "rustls-aws-lc-rs", "bloom"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+mdns-sd = "0.22"
+sha2 = "0.10"
+
+[lints]
+workspace = true

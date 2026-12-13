@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! End-to-end: real QUIC on loopback, a real-time server, protocol mirrors.
+
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use net::{Fingerprint, Link, LinkEvent, SeatKind, ServerConfig, ServerHandle};
+use proto::{ClientMsg, Cmd, Lobby, Mirror, ServerMsg};
+
+struct Client {
+    link: Box<dyn Link>,
+    mirror: Option<Mirror>,
+    you: Option<u16>,
+    lobby: Option<Lobby>,
+    closed: Option<String>,
+    fingerprint: Option<Fingerprint>,
+    rejected: Vec<String>,
+}
+
+impl Client {
+    fn new(link: Box<dyn Link>) -> Client {
+        Client {
+            link,
+            mirror: None,
+            you: None,
+            lobby: None,
+            closed: None,
+            fingerprint: None,
+            rejected: Vec::new(),
+        }
+    }
+    fn remote(addr: SocketAddr, pin: Option<Fingerprint>, name: &str) -> Client {
+        Client::new(Box::new(net::connect(addr, pin, name)))
+    }
+    fn pump(&mut self) {
+        while let Some(e) = self.link.try_recv() {
+            match e {
+                LinkEvent::Connected { fingerprint } => self.fingerprint = fingerprint,
+                LinkEvent::Msg(ServerMsg::Welcome(w)) => {
+                    self.you = Some(w.you);
+                    self.mirror = Some(Mirror::new(w.w, w.h));
+                }
+                LinkEvent::Msg(ServerMsg::Keyframe(s)) => {
+                    self.mirror.as_mut().unwrap().apply_keyframe(&s)
+                }
+                LinkEvent::Msg(ServerMsg::Delta(s)) => {
+                    self.mirror.as_mut().unwrap().apply_delta(&s)
+                }
+                LinkEvent::Msg(ServerMsg::Lobby(l)) => self.lobby = Some(l),
+                LinkEvent::Msg(ServerMsg::Rejected { reason, .. }) => self.rejected.push(reason),
+                LinkEvent::Msg(ServerMsg::Refused { reason }) | LinkEvent::Closed(reason) => {
+                    self.closed.get_or_insert(reason);
+                }
+                LinkEvent::Drones(f) => {
+                    if let Some(m) = self.mirror.as_mut() {
+                        m.apply_drones(f);
+                    }
+                }
+            }
+        }
+    }
+    fn started(&self) -> bool {
+        self.lobby.as_ref().is_some_and(|l| l.started)
+    }
+    fn send(&mut self, c: Cmd) {
+        self.link.send(ClientMsg::Command(c));
+    }
+}
+
+/// Pump every client until `cond` holds or `secs` pass.
+fn wait(
+    clients: &mut [&mut Client],
+    secs: u64,
+    mut cond: impl FnMut(&[&mut Client]) -> bool,
+) -> bool {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        for c in clients.iter_mut() {
+            c.pump();
+        }
+        if cond(clients) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+fn host(seats: Vec<SeatKind>) -> ServerHandle {
+    net::start(ServerConfig {
+        w: 12,
+        h: 12,
+        seats,
+        bind: Some("127.0.0.1:0".parse().unwrap()),
+        advertise: false,
+        start_delay_ms: 100,
+        ..ServerConfig::default()
+    })
+    .expect("server starts")
+}
+
+#[test]
+fn two_clients_play_over_quic_on_loopback() {
+    let server = host(vec![SeatKind::Human, SeatKind::Human]);
+    let (addr, fp) = (server.addr.unwrap(), server.fingerprint.unwrap());
+    let mut a = Client::remote(addr, Some(fp), "Ada");
+    let mut b = Client::remote(addr, None, "Bo");
+    assert!(
+        wait(&mut [&mut a, &mut b], 10, |c| c.iter().all(|c| c.started())),
+        "both join and the match starts"
+    );
+    assert_eq!(
+        b.fingerprint,
+        Some(fp),
+        "trust-on-first-use reports the host's certificate"
+    );
+    let (ya, yb) = (a.you.unwrap(), b.you.unwrap());
+    assert_ne!(ya, yb);
+    let (mut a, mut b) = if ya == 0 { (a, b) } else { (b, a) }; // `a` plays seat 0, core at (1,1)
+
+    // Seat 0 extends its core by a node and sends a rigger to power it.
+    a.send(Cmd::PlaceNode { x: 4, y: 1 });
+    a.send(Cmd::Spawn {
+        kind: 0,
+        x: 2,
+        y: 2,
+    });
+    // Seat 1 tries an illegal placement far from its own nodes.
+    b.send(Cmd::PlaceNode { x: 0, y: 0 });
+    let powered = |c: &Client| {
+        c.mirror
+            .as_ref()
+            .unwrap()
+            .node(4, 1)
+            .is_some_and(|n| n.owner == 0 && n.state == 1)
+    };
+    assert!(
+        wait(&mut [&mut a, &mut b], 20, |c| c.iter().all(|c| powered(c))),
+        "both clients see the node powered"
+    );
+    assert!(
+        a.mirror
+            .as_ref()
+            .unwrap()
+            .drones
+            .values()
+            .any(|d| d.owner == 0),
+        "the rigger arrives by datagram"
+    );
+    assert!(
+        b.mirror
+            .as_ref()
+            .unwrap()
+            .drones
+            .values()
+            .any(|d| d.owner == 0)
+    );
+    assert_eq!(b.rejected, vec!["NotAdjacent".to_string()]);
+
+    // Seat 0 drops and rejoins under the same name: it gets its seat back.
+    drop(a);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut again = Client::remote(addr, Some(fp), if ya == 0 { "Ada" } else { "Bo" });
+    assert!(wait(&mut [&mut again], 10, |c| c[0]
+        .mirror
+        .as_ref()
+        .is_some_and(|m| m.tick > 0)));
+    assert_eq!(again.you, Some(0));
+    assert!(
+        powered(&again),
+        "the keyframe brings the rejoiner up to date"
+    );
+}
+
+#[test]
+fn full_games_and_wrong_certificates_are_refused() {
+    let server = host(vec![SeatKind::Human, SeatKind::Ai]);
+    let addr = server.addr.unwrap();
+    let mut a = Client::remote(addr, server.fingerprint, "Ada");
+    assert!(wait(&mut [&mut a], 10, |c| c[0].you.is_some()));
+    let mut full = Client::remote(addr, server.fingerprint, "Late");
+    assert!(wait(&mut [&mut full], 10, |c| c[0].closed.is_some()));
+    assert_eq!(full.closed.as_deref(), Some("The game is full."));
+    let mut wrong = Client::remote(addr, Some(Fingerprint([7; 32])), "Eve");
+    assert!(wait(&mut [&mut wrong], 10, |c| c[0].closed.is_some()));
+    assert!(
+        wrong.closed.as_ref().unwrap().contains("doesn't match"),
+        "{:?}",
+        wrong.closed
+    );
+}
+
+#[test]
+fn the_host_plays_locally_beside_a_remote_player() {
+    let server = host(vec![SeatKind::Human, SeatKind::Human]);
+    let mut me = Client::new(Box::new(server.join_local("Host")));
+    let mut them = Client::remote(server.addr.unwrap(), server.fingerprint, "Guest");
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c
+        .iter()
+        .all(|c| c.started())));
+    assert_eq!((me.you, them.you), (Some(0), Some(1)));
+    let lobby = me.lobby.clone().unwrap();
+    let names: Vec<&str> = lobby.seats.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Host", "Guest"]);
+    // Both see the game advance.
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c.iter().all(|c| c
+        .mirror
+        .as_ref()
+        .unwrap()
+        .tick
+        > 60)));
+}
