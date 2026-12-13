@@ -1,0 +1,1326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The main menu and the in-match menu. The main menu is drawn over a live
+//! board: an AI match on autoplay, seen from a slow orbit.
+//!
+//! Every page is a list of items. Mouse, keyboard and gamepad all move the
+//! same focus: Up/Down (D-pad, left stick) choose, Left/Right change a
+//! setting, Enter (A) selects, Esc (B) goes back.
+
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::picking::hover::Hovered;
+use bevy::prelude::*;
+use bevy::ui_widgets::{Activate, Button, observe};
+
+use crate::camera::Rig;
+use crate::hud::UiCamera;
+use crate::input::{Pointer, Preview, Tool};
+use crate::palette;
+use crate::scene::{self, OnBoard, SceneState};
+use crate::session::{self, Mode, Options, Session, Status};
+use crate::settings::{BOARD_SIZES, NAME_MAX, Settings, Victory};
+
+/// Which screen the app is on.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Menu,
+    Game,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Main,
+    Skirmish,
+    Host,
+    Join,
+    Settings,
+    /// Over a match: resume, leave or quit.
+    Paused,
+    /// Over a finished or lost match.
+    Result,
+}
+
+impl Page {
+    pub fn parse(s: &str) -> Option<Page> {
+        Some(match s {
+            "main" => Page::Main,
+            "skirmish" => Page::Skirmish,
+            "host" => Page::Host,
+            "join" => Page::Join,
+            "settings" => Page::Settings,
+            "paused" => Page::Paused,
+            "result" => Page::Result,
+            _ => return None,
+        })
+    }
+    fn overlay(self) -> bool {
+        matches!(self, Page::Paused | Page::Result)
+    }
+    fn heading(self) -> &'static str {
+        match self {
+            Page::Main | Page::Result => "",
+            Page::Skirmish => "Skirmish",
+            Page::Host => "Host a LAN game",
+            Page::Join => "Join a LAN game",
+            Page::Settings => "Settings",
+            Page::Paused => "Match menu",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Item {
+    Skirmish,
+    Host,
+    Join,
+    Settings,
+    Quit,
+    Opponents,
+    Board,
+    Victory,
+    Humans,
+    AiSeats,
+    Name,
+    Shadows,
+    Bloom,
+    Vsync,
+    Fullscreen,
+    Address,
+    JoinAddress,
+    Found(usize),
+    StartSkirmish,
+    StartHost,
+    Back,
+    Resume,
+    PlayAgain,
+    MainMenu,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Action,
+    Stepper,
+    Toggle,
+    Field,
+}
+
+impl Item {
+    fn kind(self) -> Kind {
+        use Item::*;
+        match self {
+            Opponents | Board | Victory | Humans | AiSeats => Kind::Stepper,
+            Shadows | Bloom | Vsync | Fullscreen => Kind::Toggle,
+            Name | Address => Kind::Field,
+            _ => Kind::Action,
+        }
+    }
+}
+
+/// Starts a new session on the next frame, clearing the old board.
+#[derive(Resource, Default)]
+pub struct Switch(pub Option<(Options, Screen)>);
+
+#[derive(Resource)]
+pub struct Menu {
+    pub page: Option<Page>,
+    focus: usize,
+    items: Vec<Item>,
+    /// What the panel currently shows, to know when to rebuild it.
+    drawn: Option<(Option<Page>, Vec<Item>)>,
+    /// A text field is taking keystrokes.
+    editing: bool,
+    /// Clicks and key presses waiting to be acted on: (item, -1/+1 step or 0 = select).
+    queue: Vec<(Item, i32)>,
+    browser: Option<net::discovery::Browser>,
+    found: Vec<net::discovery::Found>,
+    /// A problem to show under the items (bad address, discovery failed).
+    note: Option<String>,
+    /// The setup of the last match started from the menu, for "Play again".
+    pub last_game: Option<Options>,
+    over_since: Option<f64>,
+    stick_wait: f32,
+    backdrop_since: f64,
+}
+
+impl Menu {
+    pub fn new(page: Option<Page>) -> Menu {
+        let mut m = Menu {
+            page: None,
+            focus: 0,
+            items: Vec::new(),
+            drawn: None,
+            editing: false,
+            queue: Vec::new(),
+            browser: None,
+            found: Vec::new(),
+            note: None,
+            last_game: None,
+            over_since: None,
+            stick_wait: 0.0,
+            backdrop_since: 0.0,
+        };
+        if let Some(p) = page {
+            m.open(p);
+        }
+        m
+    }
+
+    pub fn open(&mut self, page: Page) {
+        self.page = Some(page);
+        self.focus = 0;
+        self.editing = false;
+        self.note = None;
+        if page == Page::Join {
+            if self.browser.is_none() {
+                match net::discovery::Browser::new() {
+                    Ok(b) => self.browser = Some(b),
+                    Err(e) => self.note = Some(format!("LAN discovery isn't available: {e}")),
+                }
+            }
+        } else {
+            self.browser = None;
+            self.found.clear();
+        }
+    }
+
+    fn close(&mut self) {
+        self.page = None;
+        self.editing = false;
+        self.browser = None;
+        self.found.clear();
+    }
+
+    /// Back from a sub-page to the main menu, with the item that led there in focus.
+    fn back(&mut self) {
+        let from = match self.page {
+            Some(Page::Skirmish) => Item::Skirmish,
+            Some(Page::Host) => Item::Host,
+            Some(Page::Join) => Item::Join,
+            Some(Page::Settings) => Item::Settings,
+            Some(Page::Paused) => return self.close(),
+            _ => return,
+        };
+        self.open(Page::Main);
+        self.items = items(Page::Main, self);
+        self.focus = self.items.iter().position(|&i| i == from).unwrap_or(0);
+    }
+}
+
+fn items(page: Page, m: &Menu) -> Vec<Item> {
+    use Item::*;
+    match page {
+        Page::Main => vec![Skirmish, Host, Join, Settings, Quit],
+        Page::Skirmish => vec![Opponents, Board, Victory, StartSkirmish, Back],
+        Page::Host => vec![Humans, AiSeats, Board, Victory, StartHost, Back],
+        Page::Join => (0..m.found.len())
+            .map(Found)
+            .chain([Address, JoinAddress, Back])
+            .collect(),
+        Page::Settings => vec![Name, Shadows, Bloom, Vsync, Fullscreen, Back],
+        Page::Paused => vec![Resume, MainMenu, Quit],
+        Page::Result => {
+            if m.last_game.as_ref().is_some_and(Options::hosts) {
+                vec![PlayAgain, MainMenu, Quit]
+            } else {
+                vec![MainMenu, Quit]
+            }
+        }
+    }
+}
+
+fn label(item: Item, m: &Menu, screen: Screen) -> String {
+    use Item::*;
+    match item {
+        Skirmish => "Skirmish".into(),
+        Host => "Host LAN game".into(),
+        Join => "Join LAN game".into(),
+        Settings => "Settings".into(),
+        Quit => "Quit".into(),
+        Opponents => "AI opponents".into(),
+        Board => "Board".into(),
+        Victory => "Victory".into(),
+        Humans => "Players".into(),
+        AiSeats => "AI players".into(),
+        Name => "Your name".into(),
+        Shadows => "Shadows".into(),
+        Bloom => "Glow".into(),
+        Vsync => "VSync".into(),
+        Fullscreen => "Fullscreen".into(),
+        Address => "Address".into(),
+        JoinAddress => "Join this address".into(),
+        Found(i) => m
+            .found
+            .get(i)
+            .map_or_else(|| "...".into(), |g| g.info.name.clone()),
+        StartSkirmish => "Start".into(),
+        StartHost => "Start hosting".into(),
+        Back => "Back".into(),
+        Resume => "Resume".into(),
+        PlayAgain => {
+            if m.last_game
+                .as_ref()
+                .is_some_and(|o| matches!(o.mode, Mode::Host { .. }))
+            {
+                "Host again".into()
+            } else {
+                "Play again".into()
+            }
+        }
+        MainMenu => {
+            if screen == Screen::Game && m.page == Some(Page::Paused) {
+                "Leave match".into()
+            } else {
+                "Main menu".into()
+            }
+        }
+    }
+}
+
+/// The value shown at the right of a row. `editing` is true for the field
+/// taking keystrokes.
+fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Option<String> {
+    let on = |b: bool| if b { "On" } else { "Off" }.to_string();
+    let caret = if editing && blink { "_" } else { " " };
+    Some(match item {
+        Item::Opponents => s.opponents.to_string(),
+        Item::Board => format!("{0} x {0}", s.size),
+        Item::Victory => s.victory.name().into(),
+        Item::Humans => s.humans.to_string(),
+        Item::AiSeats => s.host_ais.to_string(),
+        Item::Shadows => on(s.shadows),
+        Item::Bloom => on(s.bloom),
+        Item::Vsync => on(s.vsync),
+        Item::Fullscreen => on(s.fullscreen),
+        Item::Name => format!("{}{caret}", s.name),
+        Item::Address if s.address.is_empty() && !editing => "host or host:port".into(),
+        Item::Address => format!("{}{caret}", s.address),
+        Item::Found(i) => {
+            let g = m.found.get(i)?;
+            format!("{} seats", g.info.seats)
+        }
+        _ => return None,
+    })
+}
+
+fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
+    use Item::*;
+    match item {
+        Skirmish => "Play against the AI on this computer.".into(),
+        Host => "Open a game on your local network. Friends join from their Join LAN game screen; seats you don't fill can go to the AI.".into(),
+        Join => "Find games on your local network, or join one by address.".into(),
+        Settings => "Your name and graphics options.".into(),
+        Quit => "Close Nodewright.".into(),
+        Opponents => "How many AI players you face.".into(),
+        Board => "Board size in cells. Bigger boards suit more players.".into(),
+        Victory => s.victory.describe(),
+        Humans => "Human seats, including yours. The match starts when they are all filled.".into(),
+        AiSeats => "Extra seats played by the AI.".into(),
+        Name if m.editing => "Type your name, then press Enter.".into(),
+        Name => "Shown to the other players. Press Enter to change it.".into(),
+        Shadows => "Shadows from the key light. Turn them off for speed on older hardware.".into(),
+        Bloom => "The glow around lights and walls. Turn it off for speed.".into(),
+        Vsync => "Match the display's refresh rate. Off shows the highest frame rate, with some tearing.".into(),
+        Fullscreen => "Borderless fullscreen on the current display.".into(),
+        Address if m.editing => "Type the host's address, then press Enter.".into(),
+        Address => format!(
+            "The host's address, like 192.168.1.20. Port {} is assumed if you leave it out.",
+            net::DEFAULT_PORT
+        ),
+        JoinAddress => "Connect to the address above.".into(),
+        Found(i) => m.found.get(i).map_or_else(String::new, |g| {
+            let at = g.addrs.first().map_or_else(String::new, |a| format!(" at {a}"));
+            format!("Join this game{at}.")
+        }),
+        StartSkirmish => format!(
+            "{} AI opponents on a {1} x {1} board.",
+            s.opponents, s.size
+        ),
+        StartHost => format!(
+            "Open the lobby: {} players and {} AI on a {2} x {2} board.",
+            s.humans, s.host_ais, s.size
+        ),
+        Back => "Back to the main menu.".into(),
+        Resume => "Back to the match.".into(),
+        PlayAgain => "A new match with the same setup.".into(),
+        MainMenu if session.hosting.is_some() && session.status != Status::Over => {
+            "Leave this match. You are the host, so it ends for everyone.".into()
+        }
+        MainMenu => "Leave this match.".into(),
+    }
+}
+
+/// The backdrop looks lower than the zoom curve's pitch, for a tabletop angle.
+pub const BACKDROP_TILT: f32 = -0.32;
+
+/// The backdrop camera: a slow orbit, with the board shifted right of the
+/// menu column.
+pub fn backdrop_view(board: Vec2, t: f32) -> (Vec2, f32, f32) {
+    let yaw = 0.6 + t * 0.035;
+    let right = Vec2::new(yaw.cos(), -yaw.sin());
+    let focus = board / 2.0 - right * board.x * 0.2;
+    (focus, 0.86, yaw)
+}
+
+// ---------- drawing ----------
+
+#[derive(Component)]
+pub struct MenuRoot;
+#[derive(Component)]
+pub struct MenuRow(usize);
+#[derive(Component)]
+pub struct RowMark(usize);
+#[derive(Component)]
+pub struct RowLabel(usize);
+#[derive(Component)]
+pub struct RowValue(usize);
+#[derive(Component)]
+pub struct HelpText;
+#[derive(Component)]
+pub struct NoteText;
+#[derive(Component)]
+pub struct HeadingText;
+#[derive(Component)]
+pub struct SubText;
+
+const ACCENT: Color = palette::ICE;
+const SHADE: Color = Color::srgba(0.039, 0.059, 0.118, 0.94);
+const PANEL: Color = Color::srgba(0.04, 0.06, 0.12, 0.9);
+const EDGE: Color = Color::srgba(0.30, 0.38, 0.58, 0.55);
+
+fn font(size: f32) -> TextFont {
+    TextFont {
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}
+
+pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        UiTargetCamera(cam.0),
+        GlobalZIndex(10),
+        Pickable::IGNORE,
+        MenuRoot,
+    ));
+}
+
+/// Rebuild the panel when the page or its items change.
+pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity, With<MenuRoot>>) {
+    let want = menu.page.map(|p| items(p, &menu)).unwrap_or_default();
+    let key = (menu.page, want.clone());
+    if menu.drawn.as_ref() == Some(&key) {
+        return;
+    }
+    // Keep the focus on the same item if it's still there.
+    let was = menu.items.get(menu.focus).copied();
+    menu.items = want;
+    menu.focus = was
+        .and_then(|w| menu.items.iter().position(|&i| i == w))
+        .unwrap_or(menu.focus)
+        .min(menu.items.len().saturating_sub(1));
+    menu.drawn = Some(key);
+    let Ok(root) = root.single() else { return };
+    commands.entity(root).despawn_children();
+    let Some(page) = menu.page else { return };
+
+    let rows = |p: &mut ChildSpawnerCommands| {
+        for (i, &item) in menu.items.iter().enumerate() {
+            spawn_row(p, i, item);
+        }
+    };
+    if page.overlay() {
+        commands.entity(root).with_children(|r| {
+            r.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundColor(palette::BG.with_alpha(0.55)),
+            ));
+            r.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(50),
+                    top: percent(24),
+                    margin: UiRect::left(px(-250)),
+                    width: px(500),
+                    padding: UiRect::all(px(28)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(12)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(EDGE),
+                Hovered::default(),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Text::new(page.heading()),
+                    font(28.0),
+                    TextColor(palette::TEXT),
+                    HeadingText,
+                ));
+                p.spawn((
+                    Text::new(""),
+                    font(15.0),
+                    TextColor(palette::MUTED),
+                    SubText,
+                    Node {
+                        margin: UiRect::bottom(px(14)),
+                        ..default()
+                    },
+                ));
+                rows(p);
+                help_texts(p);
+            });
+        });
+        return;
+    }
+
+    commands.entity(root).with_children(|r| {
+        // A shade over the left of the board so the menu reads.
+        r.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(64),
+                height: percent(100),
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_right(vec![
+                ColorStop::percent(SHADE, 0.0),
+                ColorStop::percent(SHADE.with_alpha(0.82), 50.0),
+                ColorStop::percent(SHADE.with_alpha(0.0), 100.0),
+            ])),
+            Pickable::IGNORE,
+        ));
+        r.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(7),
+                height: percent(100),
+                width: px(500),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|c| {
+            c.spawn((
+                Text::new("OPEN-SOURCE LATTICE STRATEGY"),
+                font(13.0),
+                TextColor(ACCENT.with_alpha(0.65)),
+            ));
+            c.spawn((
+                Text::new("NODEWRIGHT"),
+                font(if page == Page::Main { 72.0 } else { 48.0 }),
+                TextColor(ACCENT),
+                TextShadow {
+                    offset: Vec2::new(0.0, 3.0),
+                    color: Color::srgba(0.2, 0.45, 1.0, 0.55),
+                },
+            ));
+            // A lattice wire under the title: a lit node and a fading line.
+            c.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(0),
+                margin: UiRect::vertical(px(8)),
+                ..default()
+            })
+            .with_children(|w| {
+                w.spawn((
+                    Node {
+                        width: px(11),
+                        height: px(11),
+                        ..default()
+                    },
+                    UiTransform::from_rotation(Rot2::degrees(45.0)),
+                    BackgroundColor(ACCENT),
+                ));
+                w.spawn((
+                    Node {
+                        width: px(380),
+                        height: px(2),
+                        ..default()
+                    },
+                    BackgroundGradient::from(LinearGradient::to_right(vec![
+                        ColorStop::percent(ACCENT.with_alpha(0.9), 0.0),
+                        ColorStop::percent(ACCENT.with_alpha(0.0), 100.0),
+                    ])),
+                ));
+            });
+            if page == Page::Main {
+                c.spawn((
+                    Text::new("Wire the grid. Hold your ground."),
+                    font(18.0),
+                    TextColor(palette::MUTED),
+                    Node {
+                        margin: UiRect::bottom(px(30)),
+                        ..default()
+                    },
+                ));
+            } else {
+                c.spawn((
+                    Text::new(page.heading()),
+                    font(24.0),
+                    TextColor(palette::TEXT),
+                    Node {
+                        margin: UiRect::new(px(0), px(0), px(14), px(18)),
+                        ..default()
+                    },
+                ));
+            }
+            c.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4),
+                    ..default()
+                },
+                Hovered::default(),
+            ))
+            .with_children(rows);
+            help_texts(c);
+        });
+        // A shade along the bottom for the footer lines.
+        r.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(0),
+                width: percent(100),
+                height: px(64),
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_top(vec![
+                ColorStop::percent(SHADE.with_alpha(0.85), 0.0),
+                ColorStop::percent(SHADE.with_alpha(0.0), 100.0),
+            ])),
+            Pickable::IGNORE,
+        ));
+        r.spawn((
+            Text::new(format!(
+                "v{}    Free software: GPL 3.0 or later",
+                env!("CARGO_PKG_VERSION")
+            )),
+            font(12.0),
+            TextColor(palette::MUTED),
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(7),
+                bottom: px(16),
+                ..default()
+            },
+        ));
+        r.spawn((
+            Text::new("Up/Down choose    Left/Right change    Enter select    Esc back"),
+            font(12.0),
+            TextColor(palette::MUTED),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(24),
+                bottom: px(16),
+                ..default()
+            },
+        ));
+    });
+}
+
+fn help_texts(p: &mut ChildSpawnerCommands) {
+    p.spawn((
+        Text::new(""),
+        font(15.0),
+        TextColor(palette::MUTED),
+        Node {
+            margin: UiRect::top(px(18)),
+            min_height: px(44),
+            max_width: px(460),
+            ..default()
+        },
+        HelpText,
+    ));
+    p.spawn((
+        Text::new(""),
+        font(15.0),
+        TextColor(Color::srgb(1.0, 0.72, 0.55)),
+        NoteText,
+    ));
+}
+
+fn spawn_row(p: &mut ChildSpawnerCommands, i: usize, item: Item) {
+    let kind = item.kind();
+    let act =
+        move |d: i32| observe(move |_: On<Activate>, mut m: ResMut<Menu>| m.queue.push((item, d)));
+    p.spawn((
+        Node {
+            width: px(460),
+            height: px(42),
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(12)),
+            column_gap: px(14),
+            border_radius: BorderRadius::all(px(6)),
+            ..default()
+        },
+        BackgroundGradient::default(),
+        Hovered::default(),
+        MenuRow(i),
+    ))
+    .with_children(|r| {
+        r.spawn((
+            Node {
+                width: px(10),
+                height: px(10),
+                border: UiRect::all(px(2)),
+                ..default()
+            },
+            UiTransform::from_rotation(Rot2::degrees(45.0)),
+            BorderColor::all(palette::MUTED),
+            BackgroundColor(Color::NONE),
+            RowMark(i),
+        ));
+        r.spawn((
+            Button,
+            act(0),
+            Node {
+                flex_grow: 1.0,
+                height: percent(100),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_child((
+            Text::new(""),
+            font(21.0),
+            TextColor(palette::TEXT),
+            RowLabel(i),
+        ));
+        let value = (
+            Text::new(""),
+            font(19.0),
+            TextColor(palette::MUTED),
+            RowValue(i),
+        );
+        match kind {
+            Kind::Stepper => {
+                let arrow = |d: i32| {
+                    (
+                        Button,
+                        act(d),
+                        Node {
+                            width: px(26),
+                            height: px(30),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                    )
+                };
+                r.spawn(arrow(-1)).with_child((
+                    Text::new("<"),
+                    font(19.0),
+                    TextColor(palette::MUTED),
+                ));
+                r.spawn(value);
+                r.spawn(arrow(1)).with_child((
+                    Text::new(">"),
+                    font(19.0),
+                    TextColor(palette::MUTED),
+                ));
+            }
+            Kind::Toggle | Kind::Field => {
+                r.spawn((Button, act(0), Node::default())).with_child(value);
+            }
+            Kind::Action => {
+                if matches!(item, Item::Found(_)) {
+                    r.spawn(value);
+                }
+            }
+        }
+    });
+}
+
+/// Texts and focus highlight, every frame.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn refresh(
+    mut menu: ResMut<Menu>,
+    settings: Res<Settings>,
+    session: Res<Session>,
+    screen: Res<Screen>,
+    time: Res<Time>,
+    motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
+    rows: Query<(&MenuRow, &Hovered)>,
+    mut row_bg: Query<(&MenuRow, &mut BackgroundGradient)>,
+    mut marks: Query<(&RowMark, &mut BorderColor, &mut BackgroundColor), Without<MenuRow>>,
+    mut texts: ParamSet<(
+        Query<(&RowLabel, &mut Text, &mut TextColor)>,
+        Query<(&RowValue, &mut Text, &mut TextColor)>,
+        Query<&mut Text, With<HelpText>>,
+        Query<&mut Text, With<NoteText>>,
+        Query<&mut Text, With<HeadingText>>,
+        Query<&mut Text, With<SubText>>,
+    )>,
+) {
+    if menu.page.is_none() {
+        return;
+    }
+    // A moving mouse takes the focus to the row under it. A still one
+    // doesn't, so a page that opens under the cursor keeps its first item.
+    let over = rows.iter().find(|(_, h)| h.get()).map(|(r, _)| r.0);
+    if motion.delta != Vec2::ZERO
+        && !menu.editing
+        && let Some(i) = over
+    {
+        menu.focus = i;
+    }
+    let focus = menu.focus;
+    let blink = time.elapsed_secs().fract() < 0.55;
+    for (r, mut bg) in &mut row_bg {
+        let lit = !bg.0.is_empty();
+        if (r.0 == focus) != lit {
+            // The focused row is lit like a powered wire, fading to the right.
+            bg.0 = if r.0 == focus {
+                vec![
+                    LinearGradient::to_right(vec![
+                        ColorStop::percent(ACCENT.with_alpha(0.22), 0.0),
+                        ColorStop::percent(ACCENT.with_alpha(0.06), 70.0),
+                        ColorStop::percent(ACCENT.with_alpha(0.0), 100.0),
+                    ])
+                    .into(),
+                ]
+            } else {
+                Vec::new()
+            };
+        }
+    }
+    for (m, mut border, mut bg) in &mut marks {
+        let on = m.0 == focus;
+        *border = BorderColor::all(if on { ACCENT } else { palette::MUTED });
+        bg.0 = if on { ACCENT } else { Color::NONE };
+    }
+    for (l, mut t, mut c) in &mut texts.p0() {
+        if let Some(&item) = menu.items.get(l.0) {
+            let s = label(item, &menu, *screen);
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
+        c.0 = if l.0 == focus {
+            Color::WHITE
+        } else {
+            palette::TEXT.with_alpha(0.8)
+        };
+    }
+    for (v, mut t, mut c) in &mut texts.p1() {
+        if let Some(&item) = menu.items.get(v.0) {
+            let editing = menu.editing && v.0 == focus;
+            let s = value(item, &settings, &menu, editing, blink).unwrap_or_default();
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
+        c.0 = if v.0 == focus { ACCENT } else { palette::MUTED };
+    }
+    let help_line = menu
+        .items
+        .get(focus)
+        .map(|&i| help(i, &settings, &menu, &session))
+        .unwrap_or_default();
+    if let Ok(mut t) = texts.p2().single_mut()
+        && t.0 != help_line
+    {
+        t.0 = help_line;
+    }
+    let note = menu.note.clone().unwrap_or_default();
+    if let Ok(mut t) = texts.p3().single_mut()
+        && t.0 != note
+    {
+        t.0 = note;
+    }
+    if menu.page == Some(Page::Result) {
+        let (head, sub) = crate::hud::result_text(&session);
+        if let Ok(mut t) = texts.p4().single_mut() {
+            t.0 = head;
+        }
+        if let Ok(mut t) = texts.p5().single_mut() {
+            t.0 = sub;
+        }
+    }
+}
+
+// ---------- input and actions ----------
+
+/// Keyboard and gamepad navigation, text entry, and opening the match menu.
+#[allow(clippy::too_many_arguments)]
+pub fn navigate(
+    mut menu: ResMut<Menu>,
+    mut settings: ResMut<Settings>,
+    screen: Res<Screen>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<KeyboardInput>,
+    gamepads: Query<&Gamepad>,
+    mut ptr: ResMut<Pointer>,
+    time: Res<Time>,
+) {
+    let typed: Vec<KeyboardInput> = typed.read().cloned().collect();
+    let pad = |b: GamepadButton| gamepads.iter().any(|g| g.just_pressed(b));
+    // NW_TRACE=1 prints the menu state on each key (debugging aid).
+    if std::env::var_os("NW_TRACE").is_some() && typed.iter().any(|k| k.state.is_pressed()) {
+        eprintln!(
+            "menu {:?} focus {} {:?} editing {} keys {:?} name {:?}",
+            menu.page,
+            menu.focus,
+            menu.items.get(menu.focus),
+            menu.editing,
+            typed
+                .iter()
+                .filter(|k| k.state.is_pressed())
+                .map(|k| &k.logical_key)
+                .collect::<Vec<_>>(),
+            settings.name
+        );
+    }
+    let Some(page) = menu.page else {
+        // In a match, Esc with no tool to drop (or Start) opens the match menu.
+        let esc = keys.just_pressed(KeyCode::Escape) && ptr.tool == Tool::Select;
+        if *screen == Screen::Game && (esc || pad(GamepadButton::Start)) {
+            menu.open(Page::Paused);
+        }
+        return;
+    };
+    ptr.target = None;
+
+    if menu.editing {
+        let field = menu.items.get(menu.focus).copied();
+        let mut done = pad(GamepadButton::South) || pad(GamepadButton::East);
+        for k in typed.iter().filter(|k| k.state.is_pressed()) {
+            let text = match field {
+                Some(Item::Name) => &mut settings.name,
+                Some(Item::Address) => &mut settings.address,
+                _ => {
+                    done = true;
+                    break;
+                }
+            };
+            match &k.logical_key {
+                Key::Enter | Key::Escape | Key::Tab => done = true,
+                Key::Backspace => {
+                    text.pop();
+                }
+                _ => {
+                    let max = if field == Some(Item::Name) {
+                        NAME_MAX
+                    } else {
+                        64
+                    };
+                    for c in k.text.iter().flat_map(|t| t.chars()) {
+                        let ok = if field == Some(Item::Name) {
+                            !c.is_control()
+                        } else {
+                            c.is_ascii_alphanumeric() || ".:-[]%".contains(c)
+                        };
+                        if ok && text.chars().count() < max {
+                            text.push(c);
+                        }
+                    }
+                }
+            }
+        }
+        if done {
+            menu.editing = false;
+            let trimmed = settings.name.trim().to_string();
+            if trimmed.is_empty() {
+                settings.name = Settings::default().name;
+            } else if trimmed != settings.name {
+                settings.name = trimmed;
+            }
+            settings.save();
+        }
+        return;
+    }
+
+    // Left stick, with a repeat delay.
+    let stick = gamepads
+        .iter()
+        .map(|g| {
+            Vec2::new(
+                g.get(GamepadAxis::LeftStickX).unwrap_or(0.0),
+                g.get(GamepadAxis::LeftStickY).unwrap_or(0.0),
+            )
+        })
+        .find(|v| v.length() > 0.5);
+    let mut stick_dir = None;
+    match stick {
+        Some(v) => {
+            menu.stick_wait -= time.delta_secs();
+            if menu.stick_wait <= 0.0 {
+                menu.stick_wait = 0.22;
+                stick_dir = Some(if v.y.abs() > v.x.abs() {
+                    IVec2::new(0, v.y.signum() as i32)
+                } else {
+                    IVec2::new(v.x.signum() as i32, 0)
+                });
+            }
+        }
+        None => menu.stick_wait = 0.0,
+    }
+    let key = |codes: &[KeyCode]| codes.iter().any(|&c| keys.just_pressed(c));
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let up = key(&[KeyCode::ArrowUp, KeyCode::KeyW])
+        || (key(&[KeyCode::Tab]) && shift)
+        || pad(GamepadButton::DPadUp)
+        || stick_dir == Some(IVec2::Y);
+    let down = key(&[KeyCode::ArrowDown, KeyCode::KeyS])
+        || (key(&[KeyCode::Tab]) && !shift)
+        || pad(GamepadButton::DPadDown)
+        || stick_dir == Some(IVec2::NEG_Y);
+    let left = key(&[KeyCode::ArrowLeft, KeyCode::KeyA])
+        || pad(GamepadButton::DPadLeft)
+        || stick_dir == Some(IVec2::NEG_X);
+    let right = key(&[KeyCode::ArrowRight, KeyCode::KeyD])
+        || pad(GamepadButton::DPadRight)
+        || stick_dir == Some(IVec2::X);
+    let ok =
+        key(&[KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) || pad(GamepadButton::South);
+    let back = key(&[KeyCode::Escape]) || pad(GamepadButton::East);
+
+    let n = menu.items.len().max(1);
+    if up {
+        menu.focus = (menu.focus + n - 1) % n;
+    }
+    if down {
+        menu.focus = (menu.focus + 1) % n;
+    }
+    if let Some(&item) = menu.items.get(menu.focus) {
+        let steps = matches!(item.kind(), Kind::Stepper | Kind::Toggle);
+        if steps && left {
+            menu.queue.push((item, -1));
+        }
+        if steps && right {
+            menu.queue.push((item, 1));
+        }
+        if ok {
+            menu.queue.push((item, 0));
+        }
+    }
+    if back && page != Page::Result {
+        menu.back();
+    }
+}
+
+fn step(v: usize, d: i32, lo: usize, hi: usize) -> usize {
+    match d {
+        0 => {
+            if v >= hi {
+                lo
+            } else {
+                v + 1
+            }
+        }
+        d => (v as i64 + i64::from(d)).clamp(lo as i64, hi as i64) as usize,
+    }
+}
+
+/// Act on queued selections.
+#[allow(clippy::too_many_arguments)]
+pub fn act(
+    mut menu: ResMut<Menu>,
+    mut settings: ResMut<Settings>,
+    mut switch: ResMut<Switch>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let queue = std::mem::take(&mut menu.queue);
+    if queue.is_empty() {
+        return;
+    }
+    let before = settings.clone();
+    for (item, d) in queue {
+        if let Some(i) = menu.items.iter().position(|&x| x == item) {
+            menu.focus = i;
+        }
+        let s = &mut *settings;
+        match item {
+            Item::Skirmish => menu.open(Page::Skirmish),
+            Item::Host => menu.open(Page::Host),
+            Item::Join => menu.open(Page::Join),
+            Item::Settings => menu.open(Page::Settings),
+            Item::Quit => {
+                exit.write(AppExit::Success);
+            }
+            Item::Opponents => s.opponents = step(s.opponents, d, 1, 15),
+            Item::Humans => s.humans = step(s.humans, d, 2, 16),
+            Item::AiSeats => s.host_ais = step(s.host_ais, d, 0, 14),
+            Item::Board => {
+                let i = BOARD_SIZES.iter().position(|&b| b == s.size).unwrap_or(3);
+                s.size = BOARD_SIZES[step(i, d, 0, BOARD_SIZES.len() - 1)];
+            }
+            Item::Victory => {
+                let all = Victory::ALL;
+                let i = all.iter().position(|&v| v == s.victory).unwrap_or(0);
+                let n = all.len() as i32;
+                s.victory = all[(i as i32 + if d == 0 { 1 } else { d }).rem_euclid(n) as usize];
+            }
+            Item::Shadows => s.shadows = !s.shadows,
+            Item::Bloom => s.bloom = !s.bloom,
+            Item::Vsync => s.vsync = !s.vsync,
+            Item::Fullscreen => s.fullscreen = !s.fullscreen,
+            Item::Name | Item::Address => menu.editing = true,
+            Item::StartSkirmish => {
+                let opts = Options {
+                    mode: Mode::Solo { ais: s.opponents },
+                    name: s.name.clone(),
+                    size: s.size,
+                    seed: session::time_seed(),
+                    snapshot_hz: 30,
+                    autoplay: false,
+                    win: s.victory.rules(),
+                };
+                start(&mut menu, &mut switch, opts);
+            }
+            Item::StartHost => {
+                let opts = Options {
+                    mode: Mode::Host {
+                        humans: s.humans,
+                        ais: s.host_ais,
+                        port: net::DEFAULT_PORT,
+                    },
+                    name: s.name.clone(),
+                    size: s.size,
+                    seed: session::time_seed(),
+                    snapshot_hz: 30,
+                    autoplay: false,
+                    win: s.victory.rules(),
+                };
+                start(&mut menu, &mut switch, opts);
+            }
+            Item::JoinAddress => match parse_addr(&s.address) {
+                Some(addr) => {
+                    let opts = join_options(s, Mode::Join { addr, pin: None });
+                    start(&mut menu, &mut switch, opts);
+                }
+                None => {
+                    menu.note = Some(format!(
+                        "\"{}\" isn't an address. Try 192.168.1.20 or 192.168.1.20:{}.",
+                        s.address,
+                        net::DEFAULT_PORT
+                    ))
+                }
+            },
+            Item::Found(i) => {
+                let target = menu.found.get(i).and_then(|g| {
+                    let addr = *g.addrs.first()?;
+                    Some(Mode::Join {
+                        addr,
+                        pin: g.info.fingerprint,
+                    })
+                });
+                if let Some(mode) = target {
+                    let opts = join_options(s, mode);
+                    start(&mut menu, &mut switch, opts);
+                }
+            }
+            Item::Back => menu.back(),
+            Item::Resume => menu.close(),
+            Item::PlayAgain => {
+                if let Some(mut opts) = menu.last_game.clone() {
+                    opts.seed = session::time_seed();
+                    start(&mut menu, &mut switch, opts);
+                }
+            }
+            Item::MainMenu => {
+                switch.0 = Some((Options::backdrop(session::time_seed()), Screen::Menu));
+                menu.open(Page::Main);
+            }
+        }
+    }
+    if *settings != before {
+        settings.save();
+    }
+}
+
+fn join_options(s: &Settings, mode: Mode) -> Options {
+    Options {
+        mode,
+        name: s.name.clone(),
+        size: s.size,
+        seed: 0,
+        snapshot_hz: 30,
+        autoplay: false,
+        win: s.victory.rules(),
+    }
+}
+
+fn start(menu: &mut Menu, switch: &mut Switch, opts: Options) {
+    menu.last_game = Some(opts.clone());
+    menu.close();
+    switch.0 = Some((opts, Screen::Game));
+}
+
+/// `host`, `host:port`, `[v6]:port` or a bare IPv6 address.
+pub fn parse_addr(s: &str) -> Option<std::net::SocketAddr> {
+    use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(a) = s.parse::<SocketAddr>() {
+        return Some(a);
+    }
+    if let Ok(ip) = s.parse::<IpAddr>() {
+        return Some(SocketAddr::new(ip, net::DEFAULT_PORT));
+    }
+    let with_port = if s.contains(':') {
+        s.to_string()
+    } else {
+        format!("{s}:{}", net::DEFAULT_PORT)
+    };
+    with_port.to_socket_addrs().ok()?.next()
+}
+
+// ---------- sessions ----------
+
+/// Swap in a new session: the old one (and any server it hosts) stops
+/// first, so a new host can take the same port.
+#[allow(clippy::too_many_arguments)]
+pub fn switch_session(
+    mut commands: Commands,
+    mut switch: ResMut<Switch>,
+    mut session: ResMut<Session>,
+    board: Query<Entity, With<OnBoard>>,
+    mut st: ResMut<SceneState>,
+    mut images: ResMut<Assets<Image>>,
+    mut ptr: ResMut<Pointer>,
+    mut pv: ResMut<Preview>,
+    mut screen: ResMut<Screen>,
+    mut menu: ResMut<Menu>,
+    time: Res<Time>,
+) {
+    let Some((opts, to)) = switch.0.take() else {
+        return;
+    };
+    scene::clear_board(&mut commands, &mut st, &board, &mut images);
+    *ptr = Pointer::default();
+    *pv = Preview::default();
+    *screen = to;
+    menu.over_since = None;
+    menu.backdrop_since = time.elapsed_secs_f64();
+    *session = Session::empty(opts.clone());
+    *session = Session::start(opts);
+}
+
+/// Match-over and disconnect pages, the backdrop's lifecycle and camera,
+/// and LAN discovery on the join page.
+pub fn watch(
+    mut menu: ResMut<Menu>,
+    mut switch: ResMut<Switch>,
+    session: Res<Session>,
+    screen: Res<Screen>,
+    st: Res<SceneState>,
+    mut rig: ResMut<Rig>,
+    time: Res<Time>,
+) {
+    let now = time.elapsed_secs_f64();
+    let ended = matches!(session.status, Status::Over | Status::Closed(_));
+    if ended {
+        menu.over_since.get_or_insert(now);
+    }
+    match *screen {
+        Screen::Game => {
+            let wait = if session.status == Status::Over {
+                3.0
+            } else {
+                0.0
+            };
+            if ended
+                && menu.over_since.is_some_and(|t| now - t >= wait)
+                && menu.page != Some(Page::Result)
+            {
+                menu.open(Page::Result);
+            }
+        }
+        Screen::Menu => {
+            let stale =
+                menu.over_since.is_some_and(|t| now - t > 6.0) || now - menu.backdrop_since > 600.0;
+            if stale && switch.0.is_none() {
+                switch.0 = Some((Options::backdrop(session::time_seed()), Screen::Menu));
+            }
+            if st.is_built() {
+                let t = (now - menu.backdrop_since) as f32;
+                let (f, z, y) = backdrop_view(rig.board(), t);
+                rig.aim(f, z, y);
+                rig.tilt = BACKDROP_TILT;
+                rig.glide(time.delta_secs(), 1.5);
+            }
+        }
+    }
+    if let Some(b) = menu.browser.as_mut() {
+        let found: Vec<_> = b
+            .poll()
+            .into_iter()
+            .filter(|g| {
+                g.info.major == proto::PROTOCOL_MAJOR && g.info.free > 0 && !g.addrs.is_empty()
+            })
+            .collect();
+        menu.found = found;
+    }
+}
+
+/// Run condition: a match is on screen with no menu over it.
+pub fn playing(screen: Res<Screen>, menu: Res<Menu>) -> bool {
+    *screen == Screen::Game && menu.page.is_none()
+}
+
+/// Run condition: a match is on screen (menu or not).
+pub fn in_game(screen: Res<Screen>) -> bool {
+    *screen == Screen::Game
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_get_the_default_port() {
+        let p = net::DEFAULT_PORT;
+        assert_eq!(parse_addr("10.0.0.5").unwrap().port(), p);
+        assert_eq!(parse_addr(" 10.0.0.5:9000 ").unwrap().port(), 9000);
+        assert_eq!(parse_addr("::1").unwrap().port(), p);
+        assert_eq!(parse_addr("[::1]:9001").unwrap().port(), 9001);
+        assert!(parse_addr("").is_none());
+        assert!(parse_addr("not an address").is_none());
+    }
+
+    #[test]
+    fn steppers_clamp_and_selecting_wraps() {
+        assert_eq!(step(1, -1, 1, 15), 1);
+        assert_eq!(step(15, 1, 1, 15), 15);
+        assert_eq!(step(15, 0, 1, 15), 1);
+        assert_eq!(step(3, 0, 1, 15), 4);
+    }
+
+    #[test]
+    fn every_page_has_a_way_out() {
+        let m = Menu::new(None);
+        for p in [
+            Page::Main,
+            Page::Skirmish,
+            Page::Host,
+            Page::Join,
+            Page::Settings,
+            Page::Paused,
+            Page::Result,
+        ] {
+            let it = items(p, &m);
+            assert!(
+                it.iter()
+                    .any(|i| matches!(i, Item::Back | Item::Quit | Item::Resume | Item::MainMenu)),
+                "{p:?}"
+            );
+        }
+    }
+}

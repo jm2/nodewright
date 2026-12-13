@@ -62,6 +62,25 @@ impl Rig {
         self.target_yaw = yaw;
     }
 
+    /// Glide towards a view (the menu's slow orbit).
+    pub fn aim(&mut self, focus: Vec2, zoom: f32, yaw: f32) {
+        self.target_focus = focus;
+        self.target_zoom = zoom;
+        self.target_yaw = yaw;
+    }
+
+    pub fn board(&self) -> Vec2 {
+        self.board
+    }
+
+    /// Move towards the targets with frame-rate-independent smoothing.
+    pub fn glide(&mut self, dt: f32, rate: f32) {
+        let a = 1.0 - (-rate * dt).exp();
+        self.focus = self.focus.lerp(self.target_focus, a);
+        self.zoom += (self.target_zoom - self.zoom) * a;
+        self.yaw += (self.target_yaw - self.yaw) * a;
+    }
+
     fn d_min(&self) -> f32 {
         5.0
     }
@@ -275,12 +294,7 @@ pub fn control(
     }
     rig.clamp();
 
-    // Glide.
-    let a = 1.0 - (-14.0 * dt).exp();
-    let (tf, tz, ty) = (rig.target_focus, rig.target_zoom, rig.target_yaw);
-    rig.focus = rig.focus.lerp(tf, a);
-    rig.zoom += (tz - rig.zoom) * a;
-    rig.yaw += (ty - rig.yaw) * a;
+    rig.glide(dt, 14.0);
 }
 
 /// The new focus after the distance goes from `d0` to `d1`, such that the

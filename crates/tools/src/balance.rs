@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! balance [--size N] [--players P] [--seeds K] [--seed0 S] [--secs T] [--rotate all|R] [--threads J]
-//!         [--dominion PERMILLE[:SECS]] [--limit SECS]
+//!         [--mode last|dominion|timed|endless] [--dominion PERMILLE[:SECS]] [--limit SECS]
+//!         [--stall SECS[:SUDDEN_SECS]]
+//!
+//! `--mode` picks a preset from `sim::WinRules`; the other win flags then
+//! adjust it. `--stall 0` turns the stalemate breaker off.
 //!
 //! Runs many AI-vs-AI matches headlessly, in parallel, and prints:
 //! - win rates by player id and by start position;
@@ -34,6 +38,8 @@ struct Outcome {
     winner: Option<u16>,
     by: Option<sim::WinBy>,
     secs: u32,
+    /// When sudden death started, in seconds.
+    sudden_at: Option<u32>,
     /// Share (permille) per player, sampled once per second.
     shares: Vec<Vec<u16>>,
 }
@@ -61,12 +67,29 @@ fn parse() -> Opts {
             "--seed0" => o.seed0 = v.parse().expect("seed0"),
             "--secs" => o.secs = v.parse().expect("secs"),
             "--threads" => o.threads = v.parse().expect("threads"),
+            "--mode" => {
+                o.rules.win = match v.as_str() {
+                    "last" => sim::WinRules::LAST_STANDING,
+                    "dominion" => sim::WinRules::DOMINION,
+                    "timed" => sim::WinRules::TIMED,
+                    "endless" => sim::WinRules::ENDLESS,
+                    m => panic!("unknown mode {m}"),
+                }
+            }
             "--dominion" => {
                 let (p, s) = v.split_once(':').unwrap_or((v, "30"));
-                o.rules.dominion_permille = p.parse().expect("dominion permille");
-                o.rules.dominion_hold_ms = s.parse::<u32>().expect("dominion secs") * 1000;
+                o.rules.win.dominion_permille = p.parse().expect("dominion permille");
+                o.rules.win.dominion_hold_ms = s.parse::<u32>().expect("dominion secs") * 1000;
             }
-            "--limit" => o.rules.time_limit_ms = v.parse::<u32>().expect("limit secs") * 1000,
+            "--limit" => o.rules.win.time_limit_ms = v.parse::<u32>().expect("limit secs") * 1000,
+            "--stall" => {
+                let sd = o.rules.win.sudden_death_ms / 1000;
+                let (st, sd) = v.split_once(':').map_or((v.as_str(), sd), |(a, b)| {
+                    (a, b.parse().expect("sudden death secs"))
+                });
+                o.rules.win.stall_ms = st.parse::<u32>().expect("stall secs") * 1000;
+                o.rules.win.sudden_death_ms = sd * 1000;
+            }
             "--rotate" if v == "all" => rotate_all = true,
             "--rotate" => o.rotations = vec![v.parse().expect("rotate")],
             a => panic!("unknown argument {a}"),
@@ -88,7 +111,11 @@ fn play(o: &Opts, seed: u64, rotation: u16) -> Outcome {
         .map(|i| base[(i + usize::from(rotation)) % n])
         .collect();
     let mut shares: Vec<Vec<u16>> = vec![Vec::new(); n];
+    let mut sudden_at = None;
     let world = ai::run_match_on(rules, o.size, o.size, &starts, seed, o.secs * hz, |w| {
+        if sudden_at.is_none() && w.sudden_death_end().is_some() {
+            sudden_at = Some(w.tick / hz);
+        }
         if w.tick % hz == 0 {
             for (p, s) in shares.iter_mut().enumerate() {
                 s.push(w.share_permille(p as u16) as u16);
@@ -100,6 +127,7 @@ fn play(o: &Opts, seed: u64, rotation: u16) -> Outcome {
         winner: world.winner(),
         by: world.result.map(|r| r.1),
         secs: world.tick / hz,
+        sudden_at,
         shares,
     }
 }
@@ -178,16 +206,35 @@ fn main() {
         pct(decided.len(), total),
         total - decided.len()
     );
-    if o.rules.dominion_permille > 0 || o.rules.time_limit_ms > 0 {
-        let count = |b: sim::WinBy| decided.iter().filter(|r| r.by == Some(b)).count();
+    let win = o.rules.win;
+    let count = |b: sim::WinBy| decided.iter().filter(|r| r.by == Some(b)).count();
+    println!(
+        "won by: last standing {}, dominion {}, time {}, sudden death {}",
+        count(sim::WinBy::LastStanding),
+        count(sim::WinBy::Dominion),
+        count(sim::WinBy::Time),
+        count(sim::WinBy::SuddenDeath),
+    );
+    println!(
+        "  (dominion {}‰ for {} s, limit {} s, stall {} s at {}‰ steps, sudden death {} s)",
+        win.dominion_permille,
+        win.dominion_hold_ms / 1000,
+        win.time_limit_ms / 1000,
+        win.stall_ms / 1000,
+        win.stall_gain_permille,
+        win.sudden_death_ms / 1000
+    );
+    let mut starts: Vec<u32> = rs.iter().filter_map(|r| r.sudden_at).collect();
+    starts.sort_unstable();
+    if !starts.is_empty() {
+        let q = |f: usize| starts[(starts.len() - 1) * f / 100];
         println!(
-            "won by: last standing {}, dominion {}, time {}  (dominion {}‰ for {} s, limit {} s)",
-            count(sim::WinBy::LastStanding),
-            count(sim::WinBy::Dominion),
-            count(sim::WinBy::Time),
-            o.rules.dominion_permille,
-            o.rules.dominion_hold_ms / 1000,
-            o.rules.time_limit_ms / 1000
+            "sudden death reached in {} ({}): started p10 {} s, median {} s, p90 {} s",
+            starts.len(),
+            pct(starts.len(), total),
+            q(10),
+            q(50),
+            q(90)
         );
     }
 

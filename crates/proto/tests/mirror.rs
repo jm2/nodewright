@@ -204,3 +204,39 @@ fn preview_world_rebuilds_claims_drones_and_energy_from_the_mirror() {
     }
     assert_eq!(w.share_permille(0), world.share_permille(0));
 }
+
+#[test]
+fn the_match_clock_and_sudden_death_reach_the_mirror() {
+    let rules = Ruleset {
+        win: sim::WinRules {
+            stall_ms: 1000,
+            sudden_death_ms: 2000,
+            ..sim::WinRules::LAST_STANDING
+        },
+        ..Ruleset::default()
+    };
+    let mut w = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    let mut p = Publisher::new(&w);
+    let mut m = Mirror::new(w.w, w.h);
+    let through = |s: Structure, m: &mut Mirror| {
+        let bytes = encode(&ServerMsg::Delta(s));
+        let ServerMsg::Delta(s) = decode(&bytes).unwrap() else {
+            panic!("not a delta")
+        };
+        m.apply_delta(&s);
+    };
+    through(p.delta(&w), &mut m);
+    assert_eq!(m.clock.stall_at, w.stall_deadline());
+    assert!(m.clock.stall_at.is_some() && m.clock.sudden_death_ends.is_none());
+    while w.sudden_death_end().is_none() {
+        w.step(&[]);
+        p.collect_events(&w);
+    }
+    through(p.delta(&w), &mut m);
+    let ends = w.sudden_death_end().unwrap();
+    assert_eq!(
+        (m.clock.stall_at, m.clock.sudden_death_ends),
+        (None, Some(ends))
+    );
+    assert!(m.events.contains(&proto::EventView::SuddenDeath { ends }));
+}

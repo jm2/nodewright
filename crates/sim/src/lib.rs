@@ -11,5 +11,5 @@ pub mod ruleset;
 pub mod world;
 
 pub use geom::{Cell, PlayerId, Point, Pos, cell, pt};
-pub use ruleset::{DroneKind, Ruleset};
+pub use ruleset::{DroneKind, Ruleset, WinRules};
 pub use world::{Command, Event, NodeState, Reject, WinBy, World};

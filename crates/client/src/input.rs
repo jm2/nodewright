@@ -60,10 +60,7 @@ pub struct Preview {
 pub fn refresh_preview(s: Res<Session>, mut pv: ResMut<Preview>) {
     if pv.rev != s.structure_rev {
         pv.rev = s.structure_rev;
-        pv.world = s
-            .mirror
-            .as_ref()
-            .and_then(|m| m.preview_world(sim::Ruleset::default()));
+        pv.world = s.mirror.as_ref().and_then(|m| m.preview_world(s.rules()));
     }
 }
 

@@ -23,6 +23,20 @@
 - **Manual:** IP and port entry, with a short "join code" form that encodes
   the address.
 
+## Implementation notes (2026-12-13)
+
+- The advert's open-seat count leaves out seats the host's own players take
+  (`ServerConfig::reserved_seats`).
+- When no seat is open (the lobby is full, or the match has started) the
+  advert is withdrawn, so browsers only list games they can join. If a seat
+  opens again it is announced under a fresh instance name.
+- The count isn't updated in place: with `mdns-sd` 0.22, registering over our
+  own live record on a host with several interfaces reads as a name conflict,
+  and the game shows up twice under two names. The menu shows each game's
+  seat total, not a live count of open seats.
+- Joiners see the `name` property, so the daemon's own conflict renames
+  (a " (2)" suffix on the instance or host name) don't reach the player.
+
 ## Consequences
 
 Three join paths cover home networks, venues that block multicast, and

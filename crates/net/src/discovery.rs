@@ -26,6 +26,10 @@ pub struct GameInfo {
 pub struct Advert {
     daemon: ServiceDaemon,
     fullname: String,
+    info: GameInfo,
+    instance: String,
+    host: String,
+    port: u16,
 }
 
 pub fn advertise(info: &GameInfo, port: u16) -> Result<Advert, String> {
@@ -34,6 +38,45 @@ pub fn advertise(info: &GameInfo, port: u16) -> Result<Advert, String> {
     let tag: u32 = rand_tag();
     let instance = format!("{} {:04x}", sanitize(&info.name), tag & 0xffff);
     let host = format!("nodewright-{tag:08x}.local.");
+    let svc = service(info, &instance, &host, port)?;
+    let fullname = svc.get_fullname().to_string();
+    daemon.register(svc).map_err(|e| e.to_string())?;
+    Ok(Advert {
+        daemon,
+        fullname,
+        info: info.clone(),
+        instance,
+        host,
+        port,
+    })
+}
+
+impl Advert {
+    /// Keep the advert in step with the lobby: withdraw it when no seat is
+    /// open (full, or started), so browsers only list games they can join,
+    /// and announce it again, under a fresh name, if seats open up.
+    ///
+    /// The open-seat count isn't updated in place: registering over our own
+    /// live record makes the daemon see a name conflict and list the game
+    /// twice.
+    pub fn set_open(&mut self, open: u16) {
+        let live = self.info.free > 0;
+        if open == 0 && live {
+            let _ = self.daemon.unregister(&self.fullname);
+            self.info.free = 0;
+        } else if open > 0 && !live {
+            self.info.free = open;
+            let tag = rand_tag();
+            self.instance = format!("{} {:04x}", sanitize(&self.info.name), tag & 0xffff);
+            if let Ok(svc) = service(&self.info, &self.instance, &self.host, self.port) {
+                self.fullname = svc.get_fullname().to_string();
+                let _ = self.daemon.register(svc);
+            }
+        }
+    }
+}
+
+fn service(info: &GameInfo, instance: &str, host: &str, port: u16) -> Result<ServiceInfo, String> {
     let mut props = vec![
         ("v".to_string(), info.major.to_string()),
         ("name".to_string(), info.name.clone()),
@@ -44,12 +87,11 @@ pub fn advertise(info: &GameInfo, port: u16) -> Result<Advert, String> {
     if let Some(fp) = info.fingerprint {
         props.push(("fp".to_string(), fp.to_hex()));
     }
-    let svc = ServiceInfo::new(SERVICE, &instance, &host, "", port, &props[..])
-        .map_err(|e| e.to_string())?
-        .enable_addr_auto();
-    let fullname = svc.get_fullname().to_string();
-    daemon.register(svc).map_err(|e| e.to_string())?;
-    Ok(Advert { daemon, fullname })
+    Ok(
+        ServiceInfo::new(SERVICE, instance, host, "", port, &props[..])
+            .map_err(|e| e.to_string())?
+            .enable_addr_auto(),
+    )
 }
 
 impl Drop for Advert {

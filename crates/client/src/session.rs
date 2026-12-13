@@ -2,12 +2,12 @@
 //! The connection to a game, local or remote, and the client's view of it.
 
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 
 use bevy::prelude::*;
 use net::{Fingerprint, Link, LinkEvent, SeatKind, ServerConfig, ServerHandle};
-use proto::{ClientMsg, Cmd, EventView, Lobby, Mirror, ServerMsg, Welcome};
-use sim::PlayerId;
+use proto::{ClientMsg, Cmd, EventView, Lobby, Mirror, Publisher, SeatView, ServerMsg, Welcome};
+use sim::{PlayerId, World};
 
 /// How this client got into a game (from the command line).
 #[derive(Clone, Debug)]
@@ -27,6 +27,48 @@ pub enum Mode {
     },
     /// Find a game on the LAN and join the first one with a free seat.
     Discover,
+    /// AI only, simulated right here with no server or network: the menu's
+    /// backdrop. The first `warmup_secs` are played out before it shows.
+    Demo { players: u16, warmup_secs: u32 },
+}
+
+/// A match the client simulates itself (see [`Mode::Demo`]).
+struct Demo {
+    world: World,
+    ais: Vec<ai::Expander>,
+    publisher: Publisher,
+    /// Ticks due but not yet simulated.
+    owed: f64,
+}
+
+impl Demo {
+    /// Set up and play the warm-up. Slow in debug builds, so it runs on a thread.
+    fn warm(rules: sim::Ruleset, size: u16, players: u16, seed: u64, warmup_secs: u32) -> Demo {
+        let starts = sim::maps::ring_starts(size, size, players, rules.core_size);
+        let mut world = World::new(rules, size, size, seed, &starts);
+        let mut ais: Vec<ai::Expander> = (0..players).map(|p| ai::Expander::new(p, seed)).collect();
+        let ticks = warmup_secs * world.rules.tick_hz;
+        for _ in 0..ticks {
+            Demo::step(&mut world, &mut ais);
+        }
+        let publisher = Publisher::new(&world);
+        Demo {
+            world,
+            ais,
+            publisher,
+            owed: 0.0,
+        }
+    }
+
+    fn step(world: &mut World, ais: &mut [ai::Expander]) {
+        let mut cmds = Vec::new();
+        for a in ais.iter_mut() {
+            for c in a.think(world) {
+                cmds.push((a.me, c));
+            }
+        }
+        world.step(&cmds);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +80,38 @@ pub struct Options {
     pub snapshot_hz: u32,
     /// Let the AI play this client's seat (demos and unattended tests).
     pub autoplay: bool,
+    /// How the match is won (for games this client hosts).
+    pub win: sim::WinRules,
+}
+
+impl Options {
+    /// The match playing behind the main menu: AI only, on autoplay.
+    pub fn backdrop(seed: u64) -> Options {
+        Options {
+            mode: Mode::Demo {
+                players: 6,
+                warmup_secs: 150,
+            },
+            name: String::new(),
+            size: 28,
+            seed,
+            snapshot_hz: 30,
+            autoplay: false,
+            win: sim::WinRules::ENDLESS,
+        }
+    }
+
+    /// Whether this client runs the server (so it can start a new match).
+    pub fn hosts(&self) -> bool {
+        matches!(self.mode, Mode::Solo { .. } | Mode::Host { .. })
+    }
+}
+
+/// A seed from the clock, for matches that don't ask for one.
+pub fn time_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,11 +155,14 @@ pub struct Session {
     /// When (app seconds) and at which tick the latest drone frame arrived.
     drone_clock: Option<(f64, u32)>,
     bot: Option<(ai::Expander, f64)>,
+    demo: Option<Demo>,
+    demo_rx: Option<Mutex<mpsc::Receiver<Demo>>>,
 }
 
 impl Session {
-    pub fn start(opts: Options) -> Session {
-        let mut s = Session {
+    /// A session with nothing connected yet.
+    pub fn empty(opts: Options) -> Session {
+        Session {
             link: None,
             _server: None,
             browser: None,
@@ -101,7 +178,13 @@ impl Session {
             structure_rev: 0,
             drone_clock: None,
             bot: None,
-        };
+            demo: None,
+            demo_rx: None,
+        }
+    }
+
+    pub fn start(opts: Options) -> Session {
+        let mut s = Session::empty(opts.clone());
         let local = |humans: usize, ais: usize, bind: Option<SocketAddr>| ServerConfig {
             name: format!("{}'s game", opts.name),
             w: opts.size,
@@ -113,8 +196,12 @@ impl Session {
                 .collect(),
             bind,
             advertise: bind.is_some(),
+            reserved_seats: 1,
             start_delay_ms: if humans > 1 { 3000 } else { 500 },
-            ..ServerConfig::default()
+            rules: sim::Ruleset {
+                win: opts.win,
+                ..sim::Ruleset::default()
+            },
         };
         match opts.mode {
             Mode::Solo { ais } => s.host(local(1, ais, None)),
@@ -125,6 +212,21 @@ impl Session {
             )),
             Mode::Join { addr, pin } => {
                 s.link = Some(Mutex::new(Box::new(net::connect(addr, pin, &opts.name))))
+            }
+            Mode::Demo {
+                players,
+                warmup_secs,
+            } => {
+                let (tx, rx) = mpsc::channel();
+                let rules = sim::Ruleset {
+                    win: opts.win,
+                    ..sim::Ruleset::default()
+                };
+                let (size, seed) = (opts.size, opts.seed);
+                std::thread::spawn(move || {
+                    let _ = tx.send(Demo::warm(rules, size, players, seed, warmup_secs));
+                });
+                s.demo_rx = Some(Mutex::new(rx));
             }
             Mode::Discover => match net::discovery::Browser::new() {
                 Ok(b) => {
@@ -148,6 +250,15 @@ impl Session {
             }
             Err(e) => self.status = Status::Closed(format!("Couldn't start the game: {e}")),
         }
+    }
+
+    /// The rules in play: the default ruleset with the host's win settings.
+    pub fn rules(&self) -> sim::Ruleset {
+        let mut r = sim::Ruleset::default();
+        if let Some(w) = &self.welcome {
+            r.win = w.win.to_sim();
+        }
+        r
     }
 
     pub fn you(&self) -> Option<PlayerId> {
@@ -198,13 +309,117 @@ impl Session {
             .unwrap_or_else(|| format!("Seat {}", p + 1))
     }
 
+    /// Run the self-simulated match: show it once warmed up, then advance it
+    /// in real time and publish to the mirror as a server would.
+    fn run_demo(&mut self, now: f64, dt: f64) {
+        let ready = self
+            .demo_rx
+            .as_ref()
+            .and_then(|rx| rx.lock().expect("demo lock").try_recv().ok());
+        if let Some(mut d) = ready {
+            self.demo_rx = None;
+            let w = &d.world;
+            let n = w.players.len();
+            self.welcome = Some(Welcome {
+                major: proto::PROTOCOL_MAJOR,
+                minor: proto::PROTOCOL_MINOR,
+                you: 0,
+                ruleset_id: w.rules.id.to_string(),
+                ruleset_hash: w.rules.hash(),
+                w: w.w,
+                h: w.h,
+                tick_hz: w.rules.tick_hz,
+                snapshot_hz: self.opts.snapshot_hz,
+                win: proto::WinView::from_sim(w.rules.win),
+            });
+            self.lobby = Some(Lobby {
+                seats: (0..n)
+                    .map(|i| SeatView {
+                        name: format!("AI {}", i + 1),
+                        ai: true,
+                        taken: true,
+                    })
+                    .collect(),
+                starts_in_ms: None,
+                started: true,
+            });
+            let _ = d.publisher.delta(&d.world);
+            let mut m = Mirror::new(d.world.w, d.world.h);
+            m.apply_keyframe(&d.publisher.keyframe(&d.world));
+            for f in Publisher::drone_frames(&d.world) {
+                m.apply_drones(f);
+            }
+            self.drone_clock = Some((now, d.world.tick));
+            self.mirror = Some(m);
+            self.structure_rev += 1;
+            self.status = Status::Playing;
+            self.demo = Some(d);
+        }
+        let Some(d) = self.demo.as_mut() else { return };
+        let hz = d.world.rules.tick_hz;
+        let snap_every = (hz / self.opts.snapshot_hz.max(1)).max(1);
+        // Never fall more than a few ticks behind (a slow frame skips time).
+        d.owed = (d.owed + dt * f64::from(hz)).min(8.0);
+        while d.owed >= 1.0 && d.world.result.is_none() {
+            d.owed -= 1.0;
+            Demo::step(&mut d.world, &mut d.ais);
+            d.publisher.collect_events(&d.world);
+            if d.world.tick.is_multiple_of(snap_every) || d.world.result.is_some() {
+                let delta = d.publisher.delta(&d.world);
+                if let Some(m) = self.mirror.as_mut() {
+                    m.apply_delta(&delta);
+                    self.events.append(&mut m.events);
+                    for f in Publisher::drone_frames(&d.world) {
+                        m.apply_drones(f);
+                    }
+                    if m.result.is_some() {
+                        self.status = Status::Over;
+                    }
+                }
+                self.structure_rev += 1;
+                self.drone_clock = Some((now, d.world.tick));
+            }
+        }
+    }
+
+    /// Toasts for the events everyone should hear about.
+    fn announce(&mut self, events: &[EventView], now: f64) {
+        let hz = self.welcome.as_ref().map_or(60, |w| w.tick_hz).max(1);
+        let tick = self.mirror.as_ref().map_or(0, |m| m.tick);
+        for e in events {
+            match *e {
+                EventView::Eliminated { player } => {
+                    let text = if Some(player) == self.you() {
+                        "Your core has fallen.".to_string()
+                    } else {
+                        format!("{} has been knocked out.", self.seat_name(player))
+                    };
+                    self.toast(now, text, Some(player) == self.you());
+                }
+                EventView::SuddenDeath { ends } => {
+                    let secs = ends.saturating_sub(tick) / hz;
+                    let text = format!(
+                        "Stalemate: sudden death! The largest territory in {} wins.",
+                        clock_text(secs)
+                    );
+                    self.toast(now, text, true);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn handle(&mut self, e: LinkEvent, now: f64) {
         match e {
             LinkEvent::Connected { fingerprint } => self.fingerprint = fingerprint,
             LinkEvent::Msg(m) => match m {
                 ServerMsg::Welcome(w) => {
                     self.mirror = Some(Mirror::new(w.w, w.h));
-                    if w.ruleset_hash != sim::Ruleset::default().hash() {
+                    let rules = sim::Ruleset {
+                        win: w.win.to_sim(),
+                        ..sim::Ruleset::default()
+                    };
+                    if w.ruleset_hash != rules.hash() {
                         self.toast(
                             now,
                             "The host uses a different ruleset; previews may be off.",
@@ -237,6 +452,7 @@ impl Session {
                             self.status = Status::Over;
                         }
                     }
+                    self.announce(&d.events, now);
                 }
                 ServerMsg::Rejected { reason, .. } => {
                     use sim::Reject as R;
@@ -302,6 +518,7 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
     for e in events {
         s.handle(e, now);
     }
+    s.run_demo(now, time.delta_secs_f64());
     s.toasts.retain(|t| now - t.at < 6.0);
 
     // Autoplay: the scripted AI plays this seat from the mirror's view.
@@ -313,10 +530,7 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
             .get_or_insert_with(|| (ai::Expander::new(me, seed ^ 0xa070), 0.0));
         if now >= bot.1 {
             bot.1 = now + 0.25;
-            let world = s
-                .mirror
-                .as_ref()
-                .and_then(|m| m.preview_world(sim::Ruleset::default()));
+            let world = s.mirror.as_ref().and_then(|m| m.preview_world(s.rules()));
             if let Some(mut w) = world {
                 // The bot paces itself by tick; give it the mirror's.
                 w.tick = s.mirror.as_ref().map_or(0, |m| m.tick);
@@ -327,4 +541,9 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
             }
         }
     }
+}
+
+/// Seconds as m:ss.
+pub fn clock_text(secs: u32) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
 }

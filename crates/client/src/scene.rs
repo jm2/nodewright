@@ -18,8 +18,31 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use proto::{EventView, Mirror};
 
 use crate::camera::Rig;
+use crate::menu::Screen;
 use crate::palette::{self, Pattern};
 use crate::session::Session;
+use crate::settings::Settings;
+
+/// Everything that belongs to the current board, so it can be cleared when
+/// a new match starts.
+#[derive(Component)]
+pub struct OnBoard;
+
+/// The shadow-casting key light.
+#[derive(Component)]
+pub struct KeyLight;
+
+/// A starting view asked for on the command line (`--view`), used once.
+#[derive(Resource, Default)]
+pub struct StartView(pub Option<(Vec2, f32, f32)>);
+
+pub fn bloom() -> bevy::post_process::bloom::Bloom {
+    use bevy::post_process::bloom::Bloom;
+    Bloom {
+        intensity: 0.22,
+        ..Bloom::NATURAL
+    }
+}
 
 /// Shared meshes and materials.
 #[derive(Resource)]
@@ -77,18 +100,11 @@ fn frustum(r_bottom: f32, r_top: f32, h: f32, n: u32) -> Mesh {
     .build()
 }
 
-/// Graphics options from the command line, for weaker hardware.
-#[derive(Resource, Clone, Copy)]
-pub struct Graphics {
-    pub shadows: bool,
-    pub bloom: bool,
-}
-
 pub fn setup_kit(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    gfx: Res<Graphics>,
+    settings: Res<Settings>,
 ) {
     let mut m = HashMap::new();
     let mut add = |k: &'static str, mesh: Mesh| {
@@ -217,10 +233,11 @@ pub fn setup_kit(
         DirectionalLight {
             color: Color::srgb(0.86, 0.9, 1.0),
             illuminance: 3200.0,
-            shadow_maps_enabled: gfx.shadows,
+            shadow_maps_enabled: settings.shadows,
             ..default()
         },
         Transform::from_xyz(-8.0, 7.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+        KeyLight,
     ));
     commands.spawn((
         DirectionalLight {
@@ -290,11 +307,36 @@ pub struct SceneState {
     px_per_cell: u32,
 }
 
+impl SceneState {
+    pub fn is_built(&self) -> bool {
+        self.built
+    }
+}
+
+/// Remove the current board, ready for the next match's.
+pub fn clear_board(
+    commands: &mut Commands,
+    st: &mut SceneState,
+    board: &Query<Entity, With<OnBoard>>,
+    images: &mut Assets<Image>,
+) {
+    for e in board {
+        commands.entity(e).despawn();
+    }
+    if let Some(t) = st.territory.take() {
+        images.remove(&t);
+    }
+    *st = SceneState::default();
+}
+
 /// Build the board once the first keyframe arrives.
+#[allow(clippy::too_many_arguments)]
 pub fn build_board(
     mut commands: Commands,
     mut st: ResMut<SceneState>,
     mut rig: ResMut<Rig>,
+    mut view: ResMut<StartView>,
+    screen: Res<Screen>,
     s: Res<Session>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -308,21 +350,18 @@ pub fn build_board(
     st.w = m.w;
     st.h = m.h;
     let (w, h) = (f32::from(m.w), f32::from(m.h));
-    let keep = rig.clone();
     *rig = Rig::new(Vec2::new(w, h));
-    // Start looking at your own core.
-    if let Some(me) = s.you().and_then(|p| m.players.get(usize::from(p))) {
+    if let Some((f, z, y)) = view.0.take() {
+        // A view asked for on the command line wins.
+        rig.snap_to(f, z, y);
+    } else if *screen == Screen::Menu {
+        let (f, z, y) = crate::menu::backdrop_view(rig.board(), 0.0);
+        rig.snap_to(f, z, y);
+        rig.tilt = crate::menu::BACKDROP_TILT;
+    } else if let Some(me) = s.you().and_then(|p| m.players.get(usize::from(p))) {
+        // Start looking at your own core.
         let c = Vec2::new(f32::from(me.core.0) + 1.0, f32::from(me.core.1) + 1.0);
         rig.snap_to(c, crate::camera::DEFAULT_ZOOM, 0.0);
-    }
-    if keep.zoom != crate::camera::DEFAULT_ZOOM || keep.yaw != 0.0 {
-        // A view requested on the command line wins.
-        let f = if keep.focus == Vec2::ZERO {
-            rig.focus
-        } else {
-            keep.focus
-        };
-        rig.snap_to(f, keep.zoom, keep.yaw);
     }
 
     // The board: dark, slightly glossy.
@@ -336,6 +375,7 @@ pub fn build_board(
             ..default()
         })),
         Transform::from_xyz(w / 2.0, 0.0, h / 2.0),
+        OnBoard,
     ));
     // The lattice.
     let mut lines = Vec::new();
@@ -356,6 +396,7 @@ pub fn build_board(
         MeshMaterial3d(lattice.clone()),
         Lattice(lattice),
         NotShadowCaster,
+        OnBoard,
     ));
     // Claims: one texel block per cell, patterned per player.
     let ppc = (2048 / u32::from(m.w.max(m.h))).clamp(4, 16);
@@ -385,6 +426,7 @@ pub fn build_board(
         })),
         Transform::from_xyz(w / 2.0, 0.004, h / 2.0),
         NotShadowCaster,
+        OnBoard,
     ));
 }
 
@@ -521,6 +563,7 @@ pub fn sync_structure(
                     Mesh3d(meshes.add(strips(&edges, 0.09, 0.012))),
                     kit.p(&kit.wall, p),
                     NotShadowCaster,
+                    OnBoard,
                 ))
                 .id();
             st.walls.insert(p, e);
@@ -586,6 +629,7 @@ pub fn sync_structure(
                 colour,
             },
             NotShadowCaster,
+            OnBoard,
         ));
     }
 }
@@ -681,6 +725,7 @@ fn spawn_node(
     let mut e = commands.spawn((
         Transform::from_xyz(f32::from(x), 0.0, f32::from(y)),
         Visibility::default(),
+        OnBoard,
     ));
     if sapped {
         e.insert(Flicker);
@@ -731,7 +776,11 @@ fn spawn_node(
 }
 
 fn spawn_core(commands: &mut Commands, kit: &Kit, at: Vec2, owner: u16, alive: bool) -> Entity {
-    let mut e = commands.spawn((Transform::from_xyz(at.x, 0.0, at.y), Visibility::default()));
+    let mut e = commands.spawn((
+        Transform::from_xyz(at.x, 0.0, at.y),
+        Visibility::default(),
+        OnBoard,
+    ));
     e.with_children(|c| {
         let rot8 = Quat::from_rotation_y(PI / 8.0);
         c.spawn(part(
@@ -821,6 +870,7 @@ fn spawn_shard(commands: &mut Commands, kit: &Kit, x: u16, y: u16) -> Entity {
         Transform::from_xyz(f32::from(x) + 0.5, 0.0, f32::from(y) + 0.5),
         Visibility::default(),
         Bob(f32::from(x) * 0.7 + f32::from(y) * 1.3),
+        OnBoard,
     ));
     e.with_children(|c| {
         for (dx, dz, s, tilt) in [
@@ -846,6 +896,7 @@ fn spawn_drone(commands: &mut Commands, kit: &Kit, owner: u16, kind: u8, at: Vec
             heading: 0.0,
             last: at,
         },
+        OnBoard,
     ));
     let paint = kit.p(&kit.paint, owner);
     e.with_children(|c| {

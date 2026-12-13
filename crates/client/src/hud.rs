@@ -10,8 +10,9 @@ use bevy::ui::Pressed;
 use bevy::ui_widgets::{Activate, Button, observe};
 
 use crate::input::{Pointer, Tool};
+use crate::menu::{Menu, Page, Screen};
 use crate::palette;
-use crate::session::{Session, Status};
+use crate::session::{Session, Status, clock_text};
 
 #[derive(Resource)]
 pub struct UiCamera(pub Entity);
@@ -38,6 +39,10 @@ pub struct TrayText(usize);
 pub struct LobbyPanel;
 #[derive(Component)]
 pub struct LobbyText;
+#[derive(Component)]
+pub struct HudRoot;
+#[derive(Component)]
+pub struct ClockText;
 
 const PANEL: Color = Color::srgba(0.04, 0.06, 0.12, 0.78);
 const EDGE: Color = Color::srgba(0.30, 0.38, 0.58, 0.55);
@@ -64,6 +69,7 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
             },
             UiTargetCamera(cam.0),
             Pickable::IGNORE,
+            HudRoot,
         ))
         .id();
 
@@ -209,13 +215,22 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
             row_gap: px(6),
             ..default()
         })
-        .with_child((
-            Text::new(""),
-            font(22.0),
-            TextColor(palette::TEXT),
-            TextShadow::default(),
-            Banner,
-        ))
+        .with_children(|c| {
+            c.spawn((
+                Text::new(""),
+                font(22.0),
+                TextColor(palette::TEXT),
+                TextShadow::default(),
+                Banner,
+            ));
+            c.spawn((
+                Text::new(""),
+                font(17.0),
+                TextColor(palette::TEXT),
+                TextShadow::default(),
+                ClockText,
+            ));
+        })
         .id();
     let toasts = commands
         .spawn(Node {
@@ -282,9 +297,125 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
         })
         .id();
 
-    commands
-        .entity(root)
-        .add_children(&[res, standings, tray, centre, toasts, lobby, hints]);
+    // The match menu, for the mouse (Esc and Start open it too).
+    let menu_button = commands
+        .spawn((
+            Button,
+            Hovered::default(),
+            observe(|_: On<Activate>, mut m: ResMut<Menu>| m.open(Page::Paused)),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(14),
+                bottom: px(14),
+                padding: UiRect::axes(px(14), px(8)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(7)),
+                ..default()
+            },
+            panel(),
+        ))
+        .with_child((Text::new("Menu"), font(14.0), TextColor(palette::TEXT)))
+        .id();
+
+    commands.entity(root).add_children(&[
+        res,
+        standings,
+        tray,
+        centre,
+        toasts,
+        lobby,
+        hints,
+        menu_button,
+    ]);
+}
+
+/// The HUD only shows during a match.
+pub fn show(screen: Res<Screen>, mut q: Query<&mut Node, With<HudRoot>>) {
+    if !screen.is_changed() {
+        return;
+    }
+    for mut n in &mut q {
+        n.display = if *screen == Screen::Game {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+}
+
+/// How a finished (or lost) match ended: a headline and a detail line.
+pub fn result_text(s: &Session) -> (String, String) {
+    let me = s.you();
+    let m = s.mirror.as_ref();
+    let hz = s.welcome.as_ref().map_or(60, |w| w.tick_hz).max(1);
+    let length = m.map_or(String::new(), |m| {
+        format!("after {}", clock_text(m.tick / hz))
+    });
+    match (&s.status, m.and_then(|m| m.result)) {
+        (Status::Closed(why), _) => ("Disconnected".into(), why.clone()),
+        (_, Some((winner, by))) => {
+            let how = match by {
+                0 => "Last core standing",
+                1 => "Dominion",
+                2 => "Time limit: largest territory",
+                3 => "Sudden death: largest territory",
+                _ => "",
+            };
+            let head = match winner {
+                Some(p) if Some(p) == me => "You win!".to_string(),
+                Some(p) => format!("{} wins", s.seat_name(p)),
+                None => "A draw".to_string(),
+            };
+            (head, format!("{how}, {length}"))
+        }
+        _ => ("The match is over".into(), length),
+    }
+}
+
+/// The countdown that matters most right now, if any.
+fn clock_line(s: &Session) -> Option<(String, bool)> {
+    let m = s.mirror.as_ref()?;
+    let hz = s.welcome.as_ref().map_or(60, |w| w.tick_hz).max(1);
+    let left = |at: u32| at.saturating_sub(m.tick).div_ceil(hz);
+    let c = m.clock;
+    if let Some(end) = c.sudden_death_ends {
+        return Some((
+            format!(
+                "SUDDEN DEATH  {}  largest territory wins",
+                clock_text(left(end))
+            ),
+            true,
+        ));
+    }
+    if let Some((p, at)) = c.dominion {
+        let who = if Some(p) == s.you() {
+            "You hold".to_string()
+        } else {
+            format!("{} holds", s.seat_name(p))
+        };
+        return Some((
+            format!("{who} dominion: wins in {}", clock_text(left(at))),
+            true,
+        ));
+    }
+    if let Some(at) = c.time_limit_at {
+        return Some((
+            format!("Time left {}", clock_text(left(at))),
+            left(at) <= 60,
+        ));
+    }
+    if let Some(at) = c.stall_at
+        && left(at) <= 60
+    {
+        return Some((
+            format!(
+                "Stalemate: sudden death in {} unless someone gains ground",
+                clock_text(left(at))
+            ),
+            false,
+        ));
+    }
+    None
 }
 
 fn cost(tool: Tool) -> Option<i64> {
@@ -313,6 +444,7 @@ pub fn update(
         Query<(&mut Text, &RowText)>,
         Query<&mut Text, With<LobbyText>>,
         Query<(&mut Text, &TrayText)>,
+        Query<(&mut Text, &mut TextColor), With<ClockText>>,
     )>,
     mut rows: Query<(&mut Node, &Row), Without<LobbyPanel>>,
     mut lobby: Query<&mut Node, With<LobbyPanel>>,
@@ -384,26 +516,25 @@ pub fn update(
             _ => "Waiting for players...".to_string(),
         },
         Status::Playing => String::new(),
-        Status::Over => match mirror.and_then(|m| m.result) {
-            Some((Some(p), by)) => {
-                let how = match by {
-                    1 => " by dominion",
-                    2 => " on time",
-                    _ => "",
-                };
-                if Some(p) == me {
-                    format!("You win{how}!")
-                } else {
-                    format!("{} wins{how}.", s.seat_name(p))
-                }
-            }
-            Some((None, _)) => "A draw.".to_string(),
-            None => "The match is over.".to_string(),
-        },
+        Status::Over => result_text(&s).0,
         Status::Closed(why) => format!("Disconnected: {why}"),
     };
     if let Ok(mut t) = texts.p1().single_mut() {
         t.0 = banner;
+    }
+    let clock = if s.status == Status::Playing {
+        clock_line(&s)
+    } else {
+        None
+    };
+    if let Ok((mut t, mut colour)) = texts.p7().single_mut() {
+        let (line, urgent) = clock.unwrap_or_default();
+        t.0 = line;
+        colour.0 = if urgent {
+            Color::srgb(1.0, 0.72, 0.55)
+        } else {
+            palette::TEXT
+        };
     }
     if let Ok((mut t, mut colour)) = texts.p2().single_mut() {
         t.0 = s
@@ -452,7 +583,11 @@ pub fn update(
             }
         }
         if let Some((addr, fp)) = &s.hosting {
-            out.push_str(&format!("\nOthers can join with\n  nodewright --join <this machine's IP>:{}\n  certificate {}", addr.port(), fp.short()));
+            out.push_str(&format!(
+                "\nOthers can join from Join LAN game,\nor by this computer's address, port {}.\nCertificate {}",
+                addr.port(),
+                fp.short()
+            ));
         }
         t.0 = out;
     }

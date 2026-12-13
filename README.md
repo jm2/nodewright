@@ -15,15 +15,22 @@ Status: early prototype. Working so far:
 - `crates/net`: the authoritative server, QUIC links and LAN discovery.
 - `crates/client`: the Bevy game client (art direction D in
   [docs/art](docs/art/README.md)): board, territory, units, the RTS camera,
-  placement with local previews, HUD and lobby.
+  placement with local previews, HUD and lobby, and the main menu.
 
 ```sh
-cargo run --release --bin nodewright                       # you against one AI
-cargo run --release --bin nodewright -- --ai 3 --size 32   # four-player free-for-all
+cargo run --release --bin nodewright                       # the main menu
+cargo run --release --bin nodewright -- --ai 3 --size 32   # straight into a four-player free-for-all
 cargo run --release --bin nodewright -- --host --humans 2 --ai 2   # host on the LAN
 cargo run --release --bin nodewright -- --join 192.168.1.20 [--fp HEX]
 cargo run --release --bin nodewright -- --find             # join the first open LAN game
 ```
+
+The main menu sets up a skirmish against the AI, hosts or joins a LAN game,
+and holds your name and graphics settings (saved in
+`~/.config/nodewright/settings.txt`, or the platform's config folder). It
+works with mouse, keyboard (arrows, Enter, Esc) or gamepad (D-pad, A, B).
+In a match, Esc (with no tool held), Start or the Menu button opens the
+match menu.
 
 Playing: 1 node, 2 rigger, 3 lancer, 4 sapper, Esc or right-click to cancel.
 Hold the button with the node tool to lay a chain. Wheel zooms (the view tilts
@@ -37,7 +44,11 @@ offscreen and exits:
 ```sh
 nodewright --ai 3 --screenshot shot.png --after 30 [--res 1920x1080] \
            [--view X,Y,ZOOM,YAW] [--cursor PX,PY --tool 1]
+nodewright --menu --screenshot menu.png --after 5 [--page skirmish|host|join|settings]
 ```
+
+`NODEWRIGHT_CONFIG=DIR` keeps settings in another folder (tests, portable
+installs).
 
 Other tools:
 

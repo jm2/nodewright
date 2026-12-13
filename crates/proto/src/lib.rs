@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sim::{Cell, Command, DroneKind, NodeState, PlayerId, Point, World, cell, pt};
 
 pub const PROTOCOL_MAJOR: u16 = 0;
-pub const PROTOCOL_MINOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 2;
 /// ALPN token for QUIC connections.
 pub const ALPN: &[u8] = b"nodewright/0";
 /// Positions travel in 1/64 of a cell.
@@ -116,6 +116,68 @@ pub struct Welcome {
     pub h: u16,
     pub tick_hz: u32,
     pub snapshot_hz: u32,
+    /// How this match can be won (minor 2). The rest of the ruleset is the
+    /// default one named by `ruleset_id` until rulesets are sent in full.
+    pub win: WinView,
+}
+
+/// [`sim::WinRules`] on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WinView {
+    pub dominion_permille: u32,
+    pub dominion_hold_ms: u32,
+    pub time_limit_ms: u32,
+    pub stall_ms: u32,
+    pub stall_gain_permille: u32,
+    pub sudden_death_ms: u32,
+}
+
+impl WinView {
+    pub fn from_sim(w: sim::WinRules) -> WinView {
+        WinView {
+            dominion_permille: w.dominion_permille,
+            dominion_hold_ms: w.dominion_hold_ms,
+            time_limit_ms: w.time_limit_ms,
+            stall_ms: w.stall_ms,
+            stall_gain_permille: w.stall_gain_permille,
+            sudden_death_ms: w.sudden_death_ms,
+        }
+    }
+    pub fn to_sim(self) -> sim::WinRules {
+        sim::WinRules {
+            dominion_permille: self.dominion_permille,
+            dominion_hold_ms: self.dominion_hold_ms,
+            time_limit_ms: self.time_limit_ms,
+            stall_ms: self.stall_ms,
+            stall_gain_permille: self.stall_gain_permille,
+            sudden_death_ms: self.sudden_death_ms,
+        }
+    }
+}
+
+/// The countdowns a match is under, as the ticks they run out at (minor 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    /// Sudden death starts at this tick unless someone is eliminated or
+    /// gains ground first.
+    pub stall_at: Option<u32>,
+    /// Sudden death ends at this tick.
+    pub sudden_death_ends: Option<u32>,
+    /// The time limit runs out at this tick.
+    pub time_limit_at: Option<u32>,
+    /// The player closest to a dominion win, and the tick they win at.
+    pub dominion: Option<(PlayerId, u32)>,
+}
+
+impl Clock {
+    pub fn of(world: &World) -> Clock {
+        Clock {
+            stall_at: world.stall_deadline(),
+            sudden_death_ends: world.sudden_death_end(),
+            time_limit_at: world.time_limit_end(),
+            dominion: world.dominion_deadline(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,16 +221,51 @@ pub struct PlayerView {
 /// What happened, for effects and alerts. Mirrors [`sim::Event`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventView {
-    Claimed { player: PlayerId, x: u16, y: u16 },
-    Released { player: PlayerId, x: u16, y: u16 },
-    NodePowered { x: u16, y: u16 },
-    NodeDark { x: u16, y: u16 },
-    NodeRemoved { x: u16, y: u16 },
-    DroneLost { id: u32 },
-    ShardAppeared { x: u16, y: u16 },
-    ShardCollected { player: PlayerId, x: u16, y: u16 },
-    Eliminated { player: PlayerId },
-    MatchOver { player: Option<PlayerId>, by: u8 },
+    Claimed {
+        player: PlayerId,
+        x: u16,
+        y: u16,
+    },
+    Released {
+        player: PlayerId,
+        x: u16,
+        y: u16,
+    },
+    NodePowered {
+        x: u16,
+        y: u16,
+    },
+    NodeDark {
+        x: u16,
+        y: u16,
+    },
+    NodeRemoved {
+        x: u16,
+        y: u16,
+    },
+    DroneLost {
+        id: u32,
+    },
+    ShardAppeared {
+        x: u16,
+        y: u16,
+    },
+    ShardCollected {
+        player: PlayerId,
+        x: u16,
+        y: u16,
+    },
+    Eliminated {
+        player: PlayerId,
+    },
+    MatchOver {
+        player: Option<PlayerId>,
+        by: u8,
+    },
+    /// Minor 2.
+    SuddenDeath {
+        ends: u32,
+    },
 }
 
 impl EventView {
@@ -200,6 +297,7 @@ impl EventView {
                 player,
                 by: by as u8,
             },
+            E::SuddenDeath { ends } => EventView::SuddenDeath { ends },
         }
     }
 }
@@ -219,6 +317,8 @@ pub struct Structure {
     pub events: Vec<EventView>,
     /// Winner (None = draw) and how, once the match is over.
     pub result: Option<(Option<PlayerId>, u8)>,
+    /// Minor 2.
+    pub clock: Clock,
 }
 
 /// Drone positions at one tick. Big frames are split into `parts`.
@@ -371,6 +471,7 @@ impl Publisher {
         let mut s = Structure {
             tick: world.tick,
             players: player_views(world),
+            clock: Clock::of(world),
             ..Structure::default()
         };
         let wp = u32::from(self.w) + 1;
@@ -416,6 +517,7 @@ impl Publisher {
         let mut s = Structure {
             tick: world.tick,
             players: player_views(world),
+            clock: Clock::of(world),
             ..Structure::default()
         };
         for (i, n) in self.nodes.iter().enumerate() {
@@ -509,6 +611,7 @@ pub struct Mirror {
     /// Tick of the latest drone frame.
     pub drone_tick: u32,
     pub result: Option<(Option<PlayerId>, u8)>,
+    pub clock: Clock,
     /// Events received since the caller last drained them.
     pub events: Vec<EventView>,
     pending: Vec<DroneFrame>,
@@ -529,6 +632,7 @@ impl Mirror {
             drones: Default::default(),
             drone_tick: 0,
             result: None,
+            clock: Clock::default(),
             events: Vec::new(),
             pending: Vec::new(),
         }
@@ -594,6 +698,7 @@ impl Mirror {
     fn finish(&mut self, s: &Structure) {
         self.tick = s.tick;
         self.players = s.players.clone();
+        self.clock = s.clock;
         self.events.extend_from_slice(&s.events);
         if s.result.is_some() {
             self.result = s.result;

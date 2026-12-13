@@ -9,7 +9,8 @@
 //!    pass if a release left neutral cells inside someone's walls;
 //! 5. core integrity and elimination;
 //! 6. income;
-//! 7. the match result (last standing, dominion, time limit).
+//! 7. the match result (last standing, dominion, time limit, stalemate and
+//!    sudden death).
 
 use std::collections::VecDeque;
 
@@ -118,6 +119,11 @@ pub enum Event {
     Eliminated {
         player: PlayerId,
     },
+    /// Nobody has been eliminated or gained ground for `stall_ms`: sudden
+    /// death runs until tick `ends`, then the largest share wins.
+    SuddenDeath {
+        ends: u32,
+    },
     /// The match is over. `player` is None for a draw (everyone fell at once).
     MatchOver {
         player: Option<PlayerId>,
@@ -131,6 +137,8 @@ pub enum WinBy {
     LastStanding,
     Dominion,
     Time,
+    /// Largest share when sudden death ran out.
+    SuddenDeath,
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +159,12 @@ pub struct World {
     dirty: Vec<bool>,
     /// Ticks each player has held the dominion share without a break.
     dominion_for: Vec<u32>,
+    /// Each player's best share so far, in steps of `stall_gain_permille`.
+    best_share: Vec<u32>,
+    /// The last tick anyone was eliminated or gained ground.
+    progress_at: u32,
+    /// The tick sudden death ends, once it has started.
+    sudden_death_until: Option<u32>,
     /// Set once the match is over; `step` does nothing after that.
     pub result: Option<(Option<PlayerId>, WinBy)>,
     pub events: Vec<Event>,
@@ -174,6 +188,9 @@ impl World {
             next_drone: 1,
             dirty: vec![false; n],
             dominion_for: vec![0; n],
+            best_share: vec![0; n],
+            progress_at: 0,
+            sudden_death_until: None,
             result: None,
             events: Vec::new(),
             rules,
@@ -196,6 +213,10 @@ impl World {
             world.dirty[i] = true;
         }
         world.update_claims();
+        // Starting ground isn't a gain.
+        for i in 0..n {
+            world.best_share[i] = world.share_permille(i as PlayerId);
+        }
         for _ in 0..world.rules.shards_at_start {
             world.spawn_shard();
         }
@@ -500,15 +521,16 @@ impl World {
         let over = if alive.len() <= 1 {
             Some((alive.first().copied(), WinBy::LastStanding))
         } else {
-            self.dominion_winner(&alive)
-                .map(|p| (Some(p), WinBy::Dominion))
-                .or_else(|| {
-                    let limit = self.rules.time_limit_ms;
-                    (limit > 0 && self.tick >= self.rules.ticks(limit))
-                        .then(|| self.share_leader(&alive))
-                        .flatten()
-                        .map(|p| (Some(p), WinBy::Time))
-                })
+            let dominion = self.dominion_winner(&alive).map(|p| (p, WinBy::Dominion));
+            let time = self
+                .time_limit_end()
+                .filter(|&end| self.tick >= end)
+                .and_then(|_| self.share_leader(&alive))
+                .map(|p| (p, WinBy::Time));
+            let sudden = self
+                .sudden_death_winner(&alive)
+                .map(|p| (p, WinBy::SuddenDeath));
+            dominion.or(time).or(sudden).map(|(p, by)| (Some(p), by))
         };
         if let Some((player, by)) = over {
             self.result = Some((player, by));
@@ -516,12 +538,73 @@ impl World {
         }
     }
 
+    /// Tracks stalemates; once sudden death has run out, the share leader.
+    fn sudden_death_winner(&mut self, alive: &[PlayerId]) -> Option<PlayerId> {
+        let win = self.rules.win;
+        if let Some(end) = self.sudden_death_until {
+            return if self.tick >= end {
+                self.share_leader(alive)
+            } else {
+                None
+            };
+        }
+        if win.stall_ms == 0 {
+            return None;
+        }
+        let step = win.stall_gain_permille.max(1);
+        for &p in alive {
+            let s = self.share_permille(p);
+            let best = &mut self.best_share[usize::from(p)];
+            if s >= *best + step {
+                *best = s;
+                self.progress_at = self.tick;
+            }
+        }
+        if self.tick >= self.progress_at + self.rules.ticks(win.stall_ms) {
+            let ends = self.tick + self.rules.ticks(win.sudden_death_ms);
+            self.sudden_death_until = Some(ends);
+            self.events.push(Event::SuddenDeath { ends });
+        }
+        None
+    }
+
+    /// The tick a stalemate would start sudden death, while one still can.
+    pub fn stall_deadline(&self) -> Option<u32> {
+        let ms = self.rules.win.stall_ms;
+        (ms > 0 && self.sudden_death_until.is_none() && self.result.is_none())
+            .then(|| self.progress_at + self.rules.ticks(ms))
+    }
+
+    /// The tick sudden death ends, once it has started.
+    pub fn sudden_death_end(&self) -> Option<u32> {
+        self.sudden_death_until
+    }
+
+    /// The tick the time limit runs out, if there is one.
+    pub fn time_limit_end(&self) -> Option<u32> {
+        let ms = self.rules.win.time_limit_ms;
+        (ms > 0).then(|| self.rules.ticks(ms))
+    }
+
+    /// The player closest to a dominion win, and the tick they win at if
+    /// they keep their share.
+    pub fn dominion_deadline(&self) -> Option<(PlayerId, u32)> {
+        let hold = self.rules.ticks(self.rules.win.dominion_hold_ms).max(1);
+        let (i, &held) = self
+            .dominion_for
+            .iter()
+            .enumerate()
+            .filter(|&(i, &t)| t > 0 && self.players[i].alive)
+            .max_by_key(|&(i, &t)| (t, std::cmp::Reverse(i)))?;
+        Some((i as PlayerId, self.tick + hold.saturating_sub(held)))
+    }
+
     fn dominion_winner(&mut self, alive: &[PlayerId]) -> Option<PlayerId> {
-        let need = self.rules.dominion_permille;
+        let need = self.rules.win.dominion_permille;
         if need == 0 {
             return None;
         }
-        let hold = self.rules.ticks(self.rules.dominion_hold_ms).max(1);
+        let hold = self.rules.ticks(self.rules.win.dominion_hold_ms).max(1);
         let mut done = Vec::new();
         for &p in alive {
             let i = usize::from(p);
@@ -963,6 +1046,7 @@ impl World {
         }
         self.drones.retain(|d| d.owner != who);
         self.players[i].cells_owned = 0;
+        self.progress_at = self.tick;
         self.events.push(Event::Eliminated { player: who });
     }
 
@@ -989,9 +1073,11 @@ impl World {
         let mut h = Fnv64::default();
         h.u64(self.rules.hash());
         h.u64(self.salt);
-        for &t in &self.dominion_for {
+        for &t in self.dominion_for.iter().chain(&self.best_share) {
             h.u32(t);
         }
+        h.u32(self.progress_at);
+        h.u32(self.sudden_death_until.unwrap_or(u32::MAX));
         match self.result {
             None => h.u8(0),
             Some((p, by)) => {

@@ -71,14 +71,64 @@ pub struct Ruleset {
     pub shard_every_ms: u32,
     /// How often lancers re-plan their chase, in ms.
     pub lancer_replan_ms: u32,
-    /// Dominion mode: holding at least this share of the board (permille)
-    /// for `dominion_hold_ms` wins (0 = off).
+    /// How a match ends besides the last core standing.
+    pub win: WinRules,
+    pub drones: [DroneSpec; 3],
+}
+
+/// Ways a match can end besides the last core standing, which always ends it.
+/// Every share comparison is strict: a tie for the lead plays on until it breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinRules {
+    /// Dominion: holding at least this share of the board (permille) for
+    /// `dominion_hold_ms` wins (0 = off).
     pub dominion_permille: u32,
     pub dominion_hold_ms: u32,
-    /// Timed mode: when this much time has passed, the largest share wins.
-    /// A tie at the bell plays on until it breaks (0 = no limit).
+    /// Time limit: when this much time has passed, the largest share wins
+    /// (0 = no limit).
     pub time_limit_ms: u32,
-    pub drones: [DroneSpec; 3],
+    /// Stalemate: when nobody has been eliminated or gained ground for this
+    /// long, sudden death starts (0 = off). Gaining ground means beating
+    /// your own best share by `stall_gain_permille`.
+    pub stall_ms: u32,
+    pub stall_gain_permille: u32,
+    /// Sudden death runs this long, then the largest share wins. Once it
+    /// starts it runs to the end; only the last core standing ends it sooner.
+    pub sudden_death_ms: u32,
+}
+
+impl WinRules {
+    /// Last core standing, with a stalemate breaker so a match always ends.
+    pub const LAST_STANDING: WinRules = WinRules {
+        dominion_permille: 0,
+        dominion_hold_ms: 30_000,
+        time_limit_ms: 0,
+        stall_ms: 180_000,
+        stall_gain_permille: 10,
+        sudden_death_ms: 180_000,
+    };
+    /// Last core standing, or hold 35% of the board for 30 s.
+    pub const DOMINION: WinRules = WinRules {
+        dominion_permille: 350,
+        ..WinRules::LAST_STANDING
+    };
+    /// Largest share after 15 minutes, unless one core is left standing first.
+    pub const TIMED: WinRules = WinRules {
+        time_limit_ms: 900_000,
+        stall_ms: 0,
+        ..WinRules::LAST_STANDING
+    };
+    /// Only the last core standing ends the match.
+    pub const ENDLESS: WinRules = WinRules {
+        stall_ms: 0,
+        ..WinRules::LAST_STANDING
+    };
+}
+
+impl Default for WinRules {
+    fn default() -> Self {
+        WinRules::LAST_STANDING
+    }
 }
 
 impl Default for Ruleset {
@@ -105,9 +155,7 @@ impl Default for Ruleset {
             shards_at_start: 6,
             shard_every_ms: 30_000,
             lancer_replan_ms: 500,
-            dominion_permille: 0,
-            dominion_hold_ms: 30_000,
-            time_limit_ms: 0,
+            win: WinRules::default(),
             drones: [
                 DroneSpec {
                     cost: 25_000,
@@ -195,9 +243,12 @@ impl Ruleset {
             self.shards_at_start,
             self.shard_every_ms,
             self.lancer_replan_ms,
-            self.dominion_permille,
-            self.dominion_hold_ms,
-            self.time_limit_ms,
+            self.win.dominion_permille,
+            self.win.dominion_hold_ms,
+            self.win.time_limit_ms,
+            self.win.stall_ms,
+            self.win.stall_gain_permille,
+            self.win.sudden_death_ms,
         ] {
             h.u32(v);
         }

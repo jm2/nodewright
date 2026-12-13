@@ -28,6 +28,14 @@ binaries, and replays to remain playable.
 - Replays record protocol version, ruleset hash, map hash, seed and the
   command log.
 
+## Implementation notes (2026-12-13)
+
+- Protocol minor 2 adds, at the end of existing messages (old peers ignore
+  trailing bytes): the match's win rules in `Welcome`, a `Clock` of
+  countdowns in every structure update, and a `SuddenDeath` event.
+- Until rulesets travel in full, the client rebuilds the host's ruleset as
+  the default one plus the win rules from `Welcome`, and checks the hash.
+
 ## Consequences
 
 - Balance patches and mods need no binary updates and can't desync anyone.

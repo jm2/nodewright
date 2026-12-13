@@ -2,7 +2,8 @@
 //! Nodewright, the game client.
 //!
 //! ```text
-//! nodewright                          a game against the AI on this machine
+//! nodewright                          the main menu
+//! nodewright --ai N                   straight into a game against N AI
 //! nodewright --host [--humans N]      host on the LAN (others join you)
 //! nodewright --join ADDR [--fp HEX]   join a host by address
 //! nodewright --find                   join the first open game on the LAN
@@ -14,9 +15,11 @@
 mod camera;
 mod hud;
 mod input;
+mod menu;
 mod palette;
 mod scene;
 mod session;
+mod settings;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -32,20 +35,27 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{ExitCondition, PresentMode, WindowResolution};
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
 use bevy::winit::WinitPlugin;
 
+use menu::{Menu, Page, Screen};
 use session::{Mode, Options, Session};
+use settings::Settings;
 
 const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
                   [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
+                  [--mode last|dominion|timed|endless]
                   [--no-vsync] [--no-shadows] [--no-bloom] [--autoplay]
                   [--screenshot PATH --after SECS [--res WxH] [--view X,Y,ZOOM,YAW]
-                   [--cursor PX,PY] [--tool 0-4]]";
+                   [--cursor PX,PY] [--tool 0-4] [--menu [--page NAME]]]
+With no game options it opens the main menu.";
 
 struct Cli {
     opts: Options,
-    vsync: bool,
-    gfx: scene::Graphics,
+    /// Start in a match rather than the menu.
+    direct: bool,
+    page: Option<Page>,
+    settings: Settings,
     shot: Option<Shot>,
     view: Option<(Vec2, f32, f32)>,
     cursor: Option<Vec2>,
@@ -69,15 +79,15 @@ fn parse() -> Result<Cli, String> {
     let mut humans = 2usize;
     let mut port = net::DEFAULT_PORT;
     let mut mode = None;
-    let mut name = std::env::var("USER").unwrap_or_else(|_| "Player".into());
+    let mut settings = Settings::load();
+    let mut name = settings.name.clone();
     let mut size = 24u16;
     let mut seed = 0u64;
-    let mut vsync = true;
-    let mut gfx = scene::Graphics {
-        shadows: true,
-        bloom: true,
-    };
+    let mut win = sim::WinRules::default();
     let mut autoplay = false;
+    let mut direct = false;
+    let mut force_menu = false;
+    let mut page = None;
     let mut shot_path = None;
     let mut after = 20.0;
     let mut res = (1600, 900);
@@ -93,9 +103,32 @@ fn parse() -> Result<Cli, String> {
             .ok_or_else(|| format!("{flag} needs a number"))
     }
     while let Some(a) = args.next() {
+        if matches!(
+            a.as_str(),
+            "--ai" | "--humans" | "--host" | "--join" | "--find" | "--autoplay" | "--screenshot"
+        ) {
+            direct = true;
+        }
         match a.as_str() {
             "--ai" => ais = num(args.next(), "--ai")?,
             "--humans" => humans = num(args.next(), "--humans")?,
+            "--mode" => {
+                win = match args.next().as_deref() {
+                    Some("last") => sim::WinRules::LAST_STANDING,
+                    Some("dominion") => sim::WinRules::DOMINION,
+                    Some("timed") => sim::WinRules::TIMED,
+                    Some("endless") => sim::WinRules::ENDLESS,
+                    _ => return Err("--mode needs last, dominion, timed or endless".into()),
+                }
+            }
+            "--menu" => force_menu = true,
+            "--page" => {
+                let v = args.next().ok_or("--page needs a name")?;
+                let p = Page::parse(&v).ok_or_else(|| format!("--page: no page {v}"))?;
+                // The match menus show over a match; the rest over the backdrop.
+                force_menu |= !matches!(p, Page::Paused | Page::Result);
+                page = Some(p);
+            }
             "--port" => port = num(args.next(), "--port")?,
             "--size" => size = num(args.next(), "--size")?,
             "--seed" => {
@@ -120,9 +153,9 @@ fn parse() -> Result<Cli, String> {
                 )
             }
             "--find" => mode = Some(Mode::Discover),
-            "--no-vsync" => vsync = false,
-            "--no-shadows" => gfx.shadows = false,
-            "--no-bloom" => gfx.bloom = false,
+            "--no-vsync" => settings.vsync = false,
+            "--no-shadows" => settings.shadows = false,
+            "--no-bloom" => settings.bloom = false,
             "--autoplay" => autoplay = true,
             "--screenshot" => {
                 shot_path = Some(PathBuf::from(
@@ -160,9 +193,10 @@ fn parse() -> Result<Cli, String> {
         }
     }
     if !seed_given {
-        seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.as_secs());
+        seed = session::time_seed();
+    }
+    if force_menu {
+        direct = false;
     }
     let mode = match (mode, join, host) {
         (Some(m), _, _) => m,
@@ -178,17 +212,24 @@ fn parse() -> Result<Cli, String> {
         started: None,
         taken: false,
     });
-    Ok(Cli {
-        opts: Options {
+    let opts = if direct {
+        Options {
             mode,
             name,
             size: size.clamp(8, 512),
             seed,
             snapshot_hz: 30,
             autoplay: autoplay || shot.is_some(),
-        },
-        vsync,
-        gfx,
+            win,
+        }
+    } else {
+        Options::backdrop(seed)
+    };
+    Ok(Cli {
+        opts,
+        direct,
+        page,
+        settings,
         shot,
         view,
         cursor,
@@ -216,11 +257,8 @@ fn main() -> ExitCode {
             primary_window: Some(Window {
                 title: "Nodewright".into(),
                 resolution: WindowResolution::new(1600, 900),
-                present_mode: if cli.vsync {
-                    PresentMode::AutoVsync
-                } else {
-                    PresentMode::AutoNoVsync
-                },
+                present_mode: present_mode(&cli.settings),
+                mode: window_mode(&cli.settings),
                 ..default()
             }),
             ..default()
@@ -236,17 +274,25 @@ fn main() -> ExitCode {
     } else {
         app.add_plugins(DefaultPlugins.set(window));
     }
+    let (screen, menu) = if cli.direct {
+        let mut m = Menu::new(cli.page);
+        m.last_game = Some(cli.opts.clone());
+        (Screen::Game, m)
+    } else {
+        (
+            Screen::Menu,
+            Menu::new(Some(cli.page.unwrap_or(Page::Main))),
+        )
+    };
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .insert_resource(ClearColor(palette::BG))
-        .insert_resource(cli.gfx)
+        .insert_resource(cli.settings)
+        .insert_resource(screen)
+        .insert_resource(menu)
+        .init_resource::<menu::Switch>()
         .insert_resource(Session::start(cli.opts.clone()))
-        .insert_resource({
-            let mut rig = camera::Rig::new(Vec2::splat(f32::from(cli.opts.size)));
-            if let Some((f, z, y)) = cli.view {
-                rig.snap_to(f, z, y);
-            }
-            rig
-        })
+        .insert_resource(camera::Rig::new(Vec2::splat(f32::from(cli.opts.size))))
+        .insert_resource(scene::StartView(cli.view))
         .init_resource::<scene::SceneState>()
         .insert_resource(input::Pointer::with_tool(input::Tool::TRAY[cli.tool].0))
         .insert_resource(camera::VirtualCursor(cli.cursor))
@@ -258,25 +304,41 @@ fn main() -> ExitCode {
                 scene::setup_kit,
                 input::setup_ghost,
                 hud::setup.after(spawn_camera),
+                menu::setup.after(hud::setup),
             ),
         )
         .add_systems(
             Update,
             (
+                menu::switch_session,
                 session::pump,
+                menu::watch,
                 scene::build_board,
                 scene::sync_structure,
                 input::refresh_preview,
-                camera::control,
+                menu::navigate,
+                menu::act,
+                camera::control.run_if(menu::playing),
                 camera::apply,
-                input::pick_and_act,
+                input::pick_and_act.run_if(menu::playing),
                 input::show_ghost,
                 scene::sync_drones,
                 scene::animate,
-                hud::update,
-                hud::recolour_swatches,
             )
                 .chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                hud::show,
+                hud::update.run_if(menu::in_game),
+                hud::recolour_swatches,
+                menu::build,
+                menu::refresh,
+                apply_settings,
+            )
+                .chain()
+                .after(scene::animate),
         );
     if let Some(shot) = cli.shot {
         app.insert_resource(shot)
@@ -286,10 +348,60 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn present_mode(s: &Settings) -> PresentMode {
+    if s.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    }
+}
+
+fn window_mode(s: &Settings) -> WindowMode {
+    if s.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    }
+}
+
+/// Settings changed in the menu take effect at once.
+fn apply_settings(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    mut lights: Query<&mut DirectionalLight, With<scene::KeyLight>>,
+    cams: Query<(Entity, Has<Bloom>), With<camera::MainCamera>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+    for mut l in &mut lights {
+        if l.shadow_maps_enabled != settings.shadows {
+            l.shadow_maps_enabled = settings.shadows;
+        }
+    }
+    for (e, has) in &cams {
+        if settings.bloom && !has {
+            commands.entity(e).insert(scene::bloom());
+        } else if !settings.bloom && has {
+            commands.entity(e).remove::<Bloom>();
+        }
+    }
+    for mut w in &mut windows {
+        let (p, m) = (present_mode(&settings), window_mode(&settings));
+        if w.present_mode != p {
+            w.present_mode = p;
+        }
+        if w.mode != m {
+            w.mode = m;
+        }
+    }
+}
+
 fn spawn_camera(
     mut commands: Commands,
     rig: Res<camera::Rig>,
-    gfx: Res<scene::Graphics>,
+    settings: Res<Settings>,
     shot: Option<ResMut<Shot>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -301,10 +413,7 @@ fn spawn_camera(
         },
         camera::projection(),
         Tonemapping::TonyMcMapface,
-        Bloom {
-            intensity: 0.22,
-            ..Bloom::NATURAL
-        },
+        scene::bloom(),
         rig.transform(),
         camera::MainCamera,
     ));
@@ -329,7 +438,7 @@ fn spawn_camera(
         cam.insert(RenderTarget::Image(handle.clone().into()));
         shot.image = Some(handle);
     }
-    if !gfx.bloom {
+    if !settings.bloom {
         cam.remove::<Bloom>();
     }
     let id = cam.id();

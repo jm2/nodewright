@@ -3,7 +3,7 @@
 //! in the original (docs/mechanics.md §2).
 
 use sim::world::ring;
-use sim::{Cell, Command, DroneKind, NodeState, Reject, Ruleset, World, cell, pt};
+use sim::{Cell, Command, DroneKind, Event, NodeState, Reject, Ruleset, WinRules, World, cell, pt};
 
 /// 12x12 board: player 0's 2x2 core at (1,1), player 1's at (9,9).
 fn world() -> World {
@@ -454,8 +454,11 @@ fn lopsided(rules: Ruleset) -> World {
 #[test]
 fn dominion_needs_the_share_held_for_the_whole_time() {
     let rules = Ruleset {
-        dominion_permille: 50,
-        dominion_hold_ms: 1000,
+        win: WinRules {
+            dominion_permille: 50,
+            dominion_hold_ms: 1000,
+            ..WinRules::default()
+        },
         ..Ruleset::default()
     };
     let mut w = lopsided(rules);
@@ -470,7 +473,10 @@ fn dominion_needs_the_share_held_for_the_whole_time() {
 #[test]
 fn time_limit_goes_to_the_largest_share_and_a_tie_plays_on() {
     let rules = Ruleset {
-        time_limit_ms: 2000,
+        win: WinRules {
+            time_limit_ms: 2000,
+            ..WinRules::default()
+        },
         ..Ruleset::default()
     };
     let mut w = lopsided(rules.clone());
@@ -485,7 +491,10 @@ fn time_limit_goes_to_the_largest_share_and_a_tie_plays_on() {
 #[test]
 fn a_finished_match_rejects_commands_and_stands_still() {
     let rules = Ruleset {
-        time_limit_ms: 1000,
+        win: WinRules {
+            time_limit_ms: 1000,
+            ..WinRules::default()
+        },
         ..Ruleset::default()
     };
     let mut w = lopsided(rules);
@@ -495,4 +504,71 @@ fn a_finished_match_rejects_commands_and_stands_still() {
     let rejected = w.step(&[(1, Command::PlaceNode { at: pt(8, 9) })]);
     assert_eq!(rejected[0].2, Reject::MatchOver);
     assert_eq!((w.tick, w.state_hash()), (tick, hash));
+}
+
+fn stalling(stall_ms: u32, sudden_death_ms: u32) -> Ruleset {
+    Ruleset {
+        win: WinRules {
+            stall_ms,
+            stall_gain_permille: 10,
+            sudden_death_ms,
+            ..WinRules::default()
+        },
+        ..Ruleset::default()
+    }
+}
+
+#[test]
+fn a_stalemate_starts_sudden_death_and_the_largest_share_wins_it() {
+    let mut w = lopsided(stalling(2000, 1000));
+    let mut steps = 0;
+    while w.sudden_death_end().is_none() {
+        w.step(&[]);
+        steps += 1;
+        assert!(steps <= 121, "no sudden death after {steps} ticks");
+    }
+    assert!(steps >= 120, "sudden death after only {steps} ticks");
+    assert_eq!(w.stall_deadline(), None);
+    let ends = w.sudden_death_end().unwrap();
+    assert!(w.events.contains(&Event::SuddenDeath { ends }));
+    for _ in 0..59 {
+        w.step(&[]);
+    }
+    assert_eq!(w.result, None);
+    w.step(&[]);
+    assert_eq!(w.result, Some((Some(0), sim::WinBy::SuddenDeath)));
+}
+
+#[test]
+fn gaining_ground_puts_off_the_stalemate() {
+    let mut w = World::new(stalling(2000, 1000), 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    run_secs(&mut w, 1);
+    let first = w.stall_deadline().expect("stall clock runs");
+    // Player 0 claims nine more cells (62‰): ground gained, so the clock restarts.
+    for p in ring(cell(5, 5), 3) {
+        w.force_node(p, 0, NodeState::Powered);
+    }
+    w.update_claims();
+    w.step(&[]);
+    let later = w.stall_deadline().expect("stall clock runs");
+    assert!(later > first, "{later} > {first}");
+    // A gain under the step doesn't count.
+    w.force_owner(cell(0, 11), Some(1));
+    w.step(&[]);
+    assert_eq!(w.stall_deadline(), Some(later));
+}
+
+#[test]
+fn a_tie_at_the_end_of_sudden_death_plays_on() {
+    let mut w = World::new(stalling(1000, 1000), 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    run_secs(&mut w, 3);
+    assert!(w.sudden_death_end().is_some());
+    assert_eq!(w.result, None);
+}
+
+#[test]
+fn a_stall_of_zero_never_starts_sudden_death() {
+    let mut w = World::new(stalling(0, 1000), 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    run_secs(&mut w, 5);
+    assert_eq!((w.stall_deadline(), w.sudden_death_end()), (None, None));
 }

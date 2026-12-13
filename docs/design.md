@@ -71,10 +71,16 @@ around claims cell by cell.)
 - **Generator:** symmetric procedural maps for N players (rotational or
   mirror symmetry for 2, 3, 4, 6, 8 or 16 players), so any player count gets a
   fair layout.
-- **Modes:**
-  - *Last core standing* (free-for-all or teams).
-  - *Dominion*: first to hold X% of the board for T seconds.
+- **Modes** (chosen when setting up a match):
+  - *Last core standing* (free-for-all or teams), with a **stalemate
+    breaker**: if nobody is knocked out or gains ground for a while, a
+    sudden-death countdown starts and the largest territory wins when it
+    runs out. This is the default (owner's call, 2026-12-13).
+  - *Dominion*: first to hold X% of the board for T seconds, or last core
+    standing, with the same stalemate breaker.
   - *Timed*: highest share when the clock runs out.
+  - *No time limit*: last core standing only, for players who want a
+    fight to the finish.
   - Teams can share vision and may share territory (team claims merge, so
     loops can use allies' nodes; a ruleset flag).
 
@@ -86,9 +92,18 @@ around claims cell by cell.)
   every tick, so no player id wins every same-tick conflict (two nodes on
   one point, two loops closing at once). Drone tie-breaks have no preferred
   direction. See [balance.md](balance.md).
-- **Win conditions** are ruleset flags. Last core standing is always on.
-  Dominion (hold X‰ of the board for T ms) and a time limit (largest share
-  wins, a tie plays on) are optional.
+- **Win conditions** are ruleset settings (`WinRules`), sent to clients at
+  join. Last core standing is always on. The others are optional:
+  - dominion: hold X‰ of the board for T ms;
+  - time limit: the largest share wins;
+  - stalemate: when nobody has been eliminated, and no player has beaten
+    their own best share by a step (1% of the board), for `stall_ms`, sudden
+    death starts. It runs `sudden_death_ms` and can't be called off; then the
+    largest share wins. Only the last core standing ends it sooner.
+
+  Every share comparison is strict: a tie for the lead plays on until it
+  breaks. Defaults: stall 3 min, sudden death 3 min, from the balance runs
+  in [balance.md](balance.md).
 - Placing a node costs energy, with a small surcharge per step of graph
   distance from your core, so tentacles are a choice.
 - Claim test: when a node's state changes, re-run the enclosure flood fill

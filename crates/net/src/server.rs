@@ -84,6 +84,9 @@ pub struct ServerConfig {
     pub bind: Option<SocketAddr>,
     /// Advertise on the LAN over mDNS.
     pub advertise: bool,
+    /// Human seats the host's own players will take (with
+    /// [`ServerHandle::join_local`]), so the advert doesn't offer them.
+    pub reserved_seats: u16,
     /// Countdown once every human seat is filled.
     pub start_delay_ms: u32,
 }
@@ -100,6 +103,7 @@ impl Default for ServerConfig {
             seats: vec![SeatKind::Human, SeatKind::Ai],
             bind: None,
             advertise: false,
+            reserved_seats: 0,
             start_delay_ms: 3000,
         }
     }
@@ -115,7 +119,6 @@ pub struct ServerHandle {
     stop: Arc<AtomicBool>,
     game: Option<JoinHandle<()>>,
     net: Option<(JoinHandle<()>, tokio::sync::oneshot::Sender<()>)>,
-    _advert: Option<discovery::Advert>,
 }
 
 pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
@@ -151,6 +154,7 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
     let advert = match (cfg.advertise, addr) {
         (true, Some(a)) => {
             let humans = cfg.seats.iter().filter(|s| **s == SeatKind::Human).count() as u16;
+            let humans = humans.saturating_sub(cfg.reserved_seats);
             let info = GameInfo {
                 name: cfg.name.clone(),
                 major: proto::PROTOCOL_MAJOR,
@@ -168,7 +172,7 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
     let s = stop.clone();
     let game = std::thread::Builder::new()
         .name("nodewright-game".into())
-        .spawn(move || Game::new(cfg).run(in_rx, s))
+        .spawn(move || Game::new(cfg, advert).run(in_rx, s))
         .map_err(|e| e.to_string())?;
     Ok(ServerHandle {
         addr,
@@ -178,7 +182,6 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
         stop,
         game: Some(game),
         net,
-        _advert: advert,
     })
 }
 
@@ -283,10 +286,12 @@ struct Game {
     publisher: Publisher,
     phase: Phase,
     pending: Vec<(PlayerId, sim::Command)>,
+    /// The LAN advert, kept up to date with the open seats.
+    advert: Option<discovery::Advert>,
 }
 
 impl Game {
-    fn new(cfg: ServerConfig) -> Game {
+    fn new(cfg: ServerConfig, advert: Option<discovery::Advert>) -> Game {
         let n = cfg.seats.len() as u16;
         let starts = sim::maps::ring_starts(cfg.w, cfg.h, n, cfg.rules.core_size);
         let world = World::new(cfg.rules.clone(), cfg.w, cfg.h, cfg.seed, &starts);
@@ -321,6 +326,7 @@ impl Game {
             publisher,
             phase: Phase::Lobby { starts_at: None },
             pending: Vec::new(),
+            advert,
         }
     }
 
@@ -476,6 +482,7 @@ impl Game {
             h: self.world.h,
             tick_hz: r.tick_hz,
             snapshot_hz: self.cfg.snapshot_hz,
+            win: proto::WinView::from_sim(r.win),
         })));
         out.send(Downlink::Msg(ServerMsg::Keyframe(
             self.publisher.keyframe(&self.world),
@@ -518,7 +525,14 @@ impl Game {
         }
     }
 
-    fn broadcast_lobby(&self) {
+    fn broadcast_lobby(&mut self) {
+        let open = match self.phase {
+            Phase::Lobby { .. } => self.seats.iter().filter(|s| !s.taken).count() as u16,
+            _ => 0,
+        };
+        if let Some(a) = self.advert.as_mut() {
+            a.set_open(open);
+        }
         let (starts_in_ms, started) = match self.phase {
             Phase::Lobby { starts_at } => (
                 starts_at.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u32),
