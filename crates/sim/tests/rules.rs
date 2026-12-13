@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Rules tests. The capture and adjacency cases mirror experiments confirmed
+//! in the original (docs/mechanics.md §2).
+
+use sim::world::ring;
+use sim::{Cell, Command, DroneKind, Reject, Ruleset, NodeState, World, cell, pt};
+
+/// 12x12 board: player 0's 2x2 core at (1,1), player 1's at (9,9).
+fn world() -> World {
+    World::new(Ruleset::default(), 12, 12, 7, &[cell(1, 1), cell(9, 9)])
+}
+
+fn owned(w: &World, who: u16) -> Vec<Cell> {
+    let mut v = Vec::new();
+    for y in 0..w.h {
+        for x in 0..w.w {
+            if w.owner(cell(x, y)) == Some(who) {
+                v.push(cell(x, y));
+            }
+        }
+    }
+    v
+}
+
+/// Run the world for `secs` seconds of game time.
+fn run_secs(w: &mut World, secs: u32) {
+    for _ in 0..secs * w.rules.tick_hz {
+        w.step(&[]);
+    }
+}
+
+fn power_all(w: &mut World, who: u16, pts: &[(u16, u16)]) {
+    for &(x, y) in pts {
+        w.force_node(pt(x, y), who, NodeState::Powered);
+    }
+    w.update_claims();
+}
+
+#[test]
+fn cores_start_claimed() {
+    let w = world();
+    assert_eq!(owned(&w, 0), vec![cell(1, 1), cell(2, 1), cell(1, 2), cell(2, 2)]);
+    assert_eq!(owned(&w, 1).len(), 4);
+}
+
+#[test]
+fn nodes_need_an_orthogonal_neighbour() {
+    let mut w = world();
+    // The core ring of player 0 spans points (1..=3, 1..=3).
+    assert_eq!(w.check(0, Command::PlaceNode { at: pt(4, 1) }), Ok(()));
+    assert_eq!(w.check(0, Command::PlaceNode { at: pt(4, 4) }), Err(Reject::NotAdjacent), "diagonal");
+    assert_eq!(w.check(0, Command::PlaceNode { at: pt(5, 1) }), Err(Reject::NotAdjacent), "two steps");
+    assert_eq!(w.check(0, Command::PlaceNode { at: pt(2, 2) }), Ok(()), "interior point of own core");
+    assert_eq!(w.check(0, Command::PlaceNode { at: pt(3, 3) }), Err(Reject::Occupied));
+    // Chains: an unpowered node counts as a neighbour.
+    w.apply(0, Command::PlaceNode { at: pt(4, 1) }).unwrap();
+    assert_eq!(w.check(0, Command::PlaceNode { at: pt(5, 1) }), Ok(()));
+}
+
+#[test]
+fn e1_full_boundary_without_centre_captures() {
+    let mut w = world();
+    // 2x2 block of cells (5..7, 5..7): 8 boundary points, centre (6,6) left empty.
+    power_all(&mut w, 0, &[(5, 5), (6, 5), (7, 5), (7, 6), (7, 7), (6, 7), (5, 7), (5, 6)]);
+    for c in [cell(5, 5), cell(6, 5), cell(5, 6), cell(6, 6)] {
+        assert_eq!(w.owner(c), Some(0));
+    }
+}
+
+#[test]
+fn e2_corners_alone_do_not_capture() {
+    let mut w = world();
+    power_all(&mut w, 0, &[(5, 5), (7, 5), (7, 7), (5, 7), (6, 7)]);
+    assert_eq!(owned(&w, 0).len(), 4, "only the core");
+}
+
+#[test]
+fn single_cell_from_four_corners() {
+    let mut w = world();
+    power_all(&mut w, 0, &[(6, 6), (7, 6), (6, 7), (7, 7)]);
+    assert_eq!(w.owner(cell(6, 6)), Some(0));
+}
+
+#[test]
+fn e3_l_shape_captures_without_any_full_rectangle() {
+    let mut w = world();
+    // 3x3 block at (5..8, 5..8) minus its top-right cell (7,5): 12 boundary points.
+    let boundary = [
+        (5, 5), (6, 5), (7, 5), (7, 6), (8, 6), (8, 7), (8, 8), (7, 8), (6, 8), (5, 8), (5, 7), (5, 6),
+    ];
+    power_all(&mut w, 0, &boundary);
+    let got: Vec<Cell> = owned(&w, 0).into_iter().filter(|c| c.x >= 5).collect();
+    assert_eq!(got.len(), 8);
+    assert_eq!(w.owner(cell(7, 5)), None);
+}
+
+#[test]
+fn knocking_out_one_boundary_node_releases_the_region() {
+    let mut w = world();
+    let b = ring(cell(5, 5), 2);
+    for p in &b {
+        w.force_node(*p, 0, NodeState::Powered);
+    }
+    w.update_claims();
+    assert_eq!(owned(&w, 0).len(), 8);
+    w.force_node(pt(7, 6), 0, NodeState::Dark);
+    w.update_claims();
+    assert_eq!(owned(&w, 0).len(), 4);
+}
+
+#[test]
+fn rival_cells_inside_a_loop_keep_their_owner() {
+    let mut w = world();
+    // Player 1 owns cell (6,6); player 0 then encloses the 3x3 block around it.
+    power_all(&mut w, 1, &[(6, 6), (7, 6), (6, 7), (7, 7)]);
+    assert_eq!(w.owner(cell(6, 6)), Some(1));
+    for p in ring(cell(5, 5), 3) {
+        w.force_node(p, 0, NodeState::Powered);
+    }
+    w.update_claims();
+    assert_eq!(w.owner(cell(6, 6)), Some(1));
+    assert_eq!(w.owner(cell(5, 5)), Some(0));
+}
+
+#[test]
+fn board_edge_is_not_a_wall() {
+    let mut w = world();
+    // A "U" of nodes open to the top edge of the board does not enclose.
+    power_all(&mut w, 0, &[(4, 0), (4, 1), (5, 1), (6, 1), (6, 0)]);
+    assert_eq!(w.owner(cell(4, 0)), None);
+    assert_eq!(w.owner(cell(5, 0)), None);
+    // Nodes on the edge itself do close it.
+    power_all(&mut w, 0, &[(5, 0)]);
+    assert_eq!(w.owner(cell(4, 0)), Some(0));
+    assert_eq!(w.owner(cell(5, 0)), Some(0));
+}
+
+#[test]
+fn rigger_powers_placed_nodes_and_claims_follow() {
+    let mut w = world();
+    // Extend the core one column right: points (4,1), (4,2), (4,3).
+    for p in [pt(4, 1), pt(4, 2), pt(4, 3)] {
+        w.apply(0, Command::PlaceNode { at: p }).unwrap();
+    }
+    w.apply(0, Command::Spawn { kind: DroneKind::Rigger, at: cell(1, 1) }).unwrap();
+    run_secs(&mut w, 20);
+    assert_eq!(w.owner(cell(3, 1)), Some(0));
+    assert_eq!(w.owner(cell(3, 2)), Some(0));
+}
+
+#[test]
+fn sapper_knocks_out_a_rival_node_and_the_core_drains() {
+    let rules = Ruleset { core_integrity_ms: 2_500, ..Ruleset::default() };
+    let mut w = World::new(rules, 8, 8, 3, &[cell(1, 1), cell(5, 5)]);
+    w.players[0].energy = 1_000_000;
+    w.apply(0, Command::Spawn { kind: DroneKind::Sapper, at: cell(1, 1) }).unwrap();
+    let mut eliminated = false;
+    for _ in 0..100 * w.rules.tick_hz {
+        w.step(&[]);
+        if !w.players[1].alive {
+            eliminated = true;
+            break;
+        }
+    }
+    assert!(eliminated, "player 1 should lose their core");
+    assert!(w.players[0].alive);
+    assert_eq!(owned(&w, 1).len(), 0);
+}
+
+#[test]
+fn lancer_destroys_a_rival_drone() {
+    let mut w = world();
+    w.players[0].energy = 1_000_000;
+    w.players[1].energy = 1_000_000;
+    // An idle rival rigger standing on neutral ground.
+    w.force_drone(1, DroneKind::Rigger, cell(6, 6));
+    w.apply(0, Command::Spawn { kind: DroneKind::Lancer, at: cell(1, 1) }).unwrap();
+    run_secs(&mut w, 50);
+    assert!(w.drones.iter().all(|d| d.owner == 0));
+}
+
+#[test]
+fn income_rises_with_share_with_diminishing_returns() {
+    let r = Ruleset::default();
+    let b = |s| r.share_bonus(s);
+    assert_eq!(b(0), 0);
+    assert!(b(100) > b(50) && b(500) > b(250) && b(1000) > b(500));
+    // Concave: each extra 10% is worth less than the one before.
+    assert!(b(100) - b(0) > b(600) - b(500));
+}
+
+#[test]
+fn rejected_commands_change_nothing() {
+    let w = world();
+    let before = w.state_hash();
+    let rej = w.check(0, Command::Spawn { kind: DroneKind::Lancer, at: cell(9, 9) });
+    assert_eq!(rej, Err(Reject::NotOwnCell));
+    assert_eq!(before, w.state_hash());
+}
+
+#[test]
+fn drones_inside_their_own_claim_are_safe_from_ground_lancers() {
+    let mut w = world();
+    w.players[0].energy = 1_000_000;
+    w.force_drone(1, DroneKind::Rigger, cell(9, 9)); // inside player 1's core
+    w.apply(0, Command::Spawn { kind: DroneKind::Lancer, at: cell(1, 1) }).unwrap();
+    run_secs(&mut w, 50);
+    assert_eq!(w.drones.iter().filter(|d| d.owner == 1).count(), 1);
+}
+
+#[test]
+fn ground_drones_never_enter_rival_claims() {
+    let mut w = world();
+    // Player 0 owns a wall of cells at x = 5..7, y = 0..12 (full height),
+    // splitting the board; player 1's sapper must not cross it.
+    for y in 0..=12 {
+        for x in 5..=7 {
+            w.force_node(pt(x, y), 0, NodeState::Powered);
+        }
+    }
+    w.update_claims();
+    assert_eq!(w.owner(cell(5, 6)), Some(0));
+    w.force_drone(1, DroneKind::Sapper, cell(10, 6));
+    w.force_drone(1, DroneKind::Lancer, cell(9, 5));
+    w.force_drone(0, DroneKind::Rigger, cell(2, 8)); // bait on the far side
+    for _ in 0..75 * w.rules.tick_hz {
+        w.step(&[]);
+        for d in w.drones.iter().filter(|d| d.owner == 1) {
+            let o = w.owner(d.pos.cell());
+            assert!(o.is_none() || o == Some(1), "drone {} entered a rival cell at {:?}", d.id, d.pos.cell());
+        }
+    }
+}
+
+#[test]
+fn closing_a_loop_destroys_rival_drones_inside() {
+    let mut w = world();
+    let victim = w.force_drone(1, DroneKind::Lancer, cell(6, 6));
+    let own = w.force_drone(0, DroneKind::Rigger, cell(6, 5));
+    for p in ring(cell(5, 5), 3) {
+        w.force_node(p, 0, NodeState::Powered);
+    }
+    w.update_claims();
+    assert!(!w.drones.iter().any(|d| d.id == victim), "rival drone should be destroyed");
+    assert!(w.drones.iter().any(|d| d.id == own), "own drone survives");
+}
+
+#[test]
+fn claiming_a_cell_collects_its_shard() {
+    let rules = Ruleset { shards_at_start: 0, shard_every_ms: 0, ..Ruleset::default() };
+    let mut w = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    w.force_shard(cell(6, 6));
+    assert!(w.shard_at(cell(6, 6)));
+    power_all(&mut w, 0, &[(6, 6), (7, 6), (6, 7), (7, 7)]);
+    assert!(!w.shard_at(cell(6, 6)));
+    assert_eq!(w.players[0].shards, 1);
+}
+
+#[test]
+fn shards_appear_over_time_on_neutral_cells() {
+    let rules = Ruleset { shards_at_start: 2, shard_every_ms: 5_000, ..Ruleset::default() };
+    let mut w = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    let count = |w: &World| (0..12).flat_map(|y| (0..12).map(move |x| cell(x, y))).filter(|&c| w.shard_at(c)).count();
+    assert_eq!(count(&w), 2);
+    run_secs(&mut w, 15);
+    assert_eq!(count(&w), 5);
+}
+
+#[test]
+fn per_second_rates_are_exact_at_any_tick_rate() {
+    for hz in [20, 30, 60, 144] {
+        let r = Ruleset { tick_hz: hz, ..Ruleset::default() };
+        for per_sec in [1, 7, 100, 2_000, 12_345] {
+            let total: i64 = (0..hz * 3).map(|t| r.per_tick(per_sec, t)).sum();
+            assert_eq!(total, per_sec * 3, "hz {hz} rate {per_sec}");
+        }
+    }
+}
+
+#[test]
+fn same_match_length_in_seconds_at_20_and_60_hz() {
+    // Income over 10 s matches across tick rates.
+    for hz in [20, 60] {
+        let rules = Ruleset { tick_hz: hz, shards_at_start: 0, ..Ruleset::default() };
+        let mut w = World::new(rules, 12, 12, 1, &[cell(1, 1), cell(9, 9)]);
+        let e0 = w.players[0].energy;
+        run_secs(&mut w, 10);
+        let share = w.share_permille(0);
+        let expect = 10 * (w.rules.base_income + w.rules.share_bonus(share));
+        assert_eq!(w.players[0].energy - e0, expect, "hz {hz}");
+    }
+}

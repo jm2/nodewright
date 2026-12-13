@@ -1,0 +1,15 @@
+# Material from the original game, emulator images, recordings, raw notes.
+# Nothing in here is ever committed (clean-room rule).
+/research/private/
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Editors / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+# Python
+__pycache__/

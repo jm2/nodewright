@@ -1,0 +1,53 @@
+# 0007: Hosting: host leaving, phone hosts, fairness, reconnect, NAT
+
+- **Status:** proposed
+
+## Host leaving mid-game
+
+- **v1:** no live migration. The server sends periodic snapshots (every
+  30 s) with a command-log tail to every client. If the host leaves on
+  purpose, it can **hand off**: the host picks a successor; everyone keeps the
+  last snapshot, the successor resumes the server from it, and the others
+  reconnect to the successor's address (already known through discovery).
+  If the host crashes, the remaining players get "host lost". Any of them can
+  **resume from the last snapshot** as the new host, losing at most 30 s.
+- **Later:** automatic migration using the same mechanism with an agreed
+  successor order. Determinism (ADR 0003) lets the new host replay the
+  command tail it already received.
+- With fog of war, snapshots hold hidden information, so they're encrypted to
+  the successor only. Fog games may simply not support resume at first.
+
+## Phone as host
+
+Allowed. The host's device class sets the default limits (for example, phone:
+up to 8 players and 64×64 boards; desktop: no preset limit). Players can
+override them with a warning. Phone OSes suspend background apps, so the host
+pauses the match when the app is backgrounded. On iOS this pause is mandatory.
+
+## Host advantage
+
+The host's commands go through the same queue and the same tick scheduling
+as everyone else's. An optional **input delay equaliser** (off by default on
+LAN) adds a fixed delay to all commands, matched to the slowest player's round
+trip, up to a cap. The host gets no extra information beyond what the
+spectator/fog rules allow, since its client uses the same filtered delta
+stream.
+
+## Reconnect
+
+Clients get a session token at join. On disconnect, the player's drones keep
+their standing orders for a grace period (60 s by default). On reconnect, the
+token restores the seat, the server sends a full keyframe and play resumes.
+After the grace period, an AI can take over the seat, or the player is
+removed (a lobby setting).
+
+## Internet play (later)
+
+- The protocol doesn't change; only how peers find and reach each other.
+- Steps, in order:
+  1. Manual address plus port forwarding (works on day one).
+  2. A small open-source **rendezvous service** for lobby listing, with QUIC
+     UDP hole punching.
+  3. A **relay** fallback (the rendezvous service forwarding QUIC packets) for
+     symmetric NATs.
+- QUIC connection migration covers a phone switching networks.

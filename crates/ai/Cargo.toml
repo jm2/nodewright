@@ -1,0 +1,13 @@
+[package]
+name = "ai"
+description = "Scripted AI players that issue the same commands as humans"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim = { path = "../sim" }
+
+[lints]
+workspace = true
