@@ -18,7 +18,13 @@ pub struct Expander {
 
 impl Expander {
     pub fn new(me: PlayerId, seed: u64) -> Self {
-        Expander { me, rng: Pcg32::new(seed, 1000 + u64::from(me)), radius: 1, stuck: 0, next_think: 0 }
+        Expander {
+            me,
+            rng: Pcg32::new(seed, 1000 + u64::from(me)),
+            radius: 1,
+            stuck: 0,
+            next_think: 0,
+        }
     }
 
     /// Commands for this tick (usually none).
@@ -35,7 +41,12 @@ impl Expander {
         let r = &w.rules;
 
         // Drones.
-        let count = |k: DroneKind| w.drones.iter().filter(|d| d.owner == self.me && d.kind == k).count() as u32;
+        let count = |k: DroneKind| {
+            w.drones
+                .iter()
+                .filter(|d| d.owner == self.me && d.kind == k)
+                .count() as u32
+        };
         let minutes = w.tick / (r.tick_hz * 60);
         let want = [
             (DroneKind::Rigger, 2 + minutes.min(2)),
@@ -44,7 +55,10 @@ impl Expander {
         ];
         for (k, n) in want {
             if count(k) < n && energy >= r.spec(k).cost + 5 * r.node_cost {
-                out.push(Command::Spawn { kind: k, at: me.core });
+                out.push(Command::Spawn {
+                    kind: k,
+                    at: me.core,
+                });
                 energy -= r.spec(k).cost;
                 break;
             }
@@ -61,9 +75,16 @@ impl Expander {
             return out; // The ring would cover the whole board.
         }
         let pts = rect_ring(cell(x0, y0), x1 - x0, y1 - y0);
-        let missing: Vec<_> = pts.iter().copied().filter(|&p| w.node(p).is_none_or(|s| s.owner != self.me)).collect();
+        let missing: Vec<_> = pts
+            .iter()
+            .copied()
+            .filter(|&p| w.node(p).is_none_or(|s| s.owner != self.me))
+            .collect();
         if missing.is_empty() {
-            let done = pts.iter().all(|&p| w.node(p).is_some_and(|s| s.state == sim::NodeState::Powered));
+            let done = pts.iter().all(|&p| {
+                w.node(p)
+                    .is_some_and(|s| s.state == sim::NodeState::Powered)
+            });
             if done {
                 self.radius += 1;
                 self.stuck = 0;
@@ -117,7 +138,14 @@ fn rect_ring(c: Cell, w: u16, h: u16) -> Vec<sim::Point> {
 }
 
 /// Run a whole AI-only match and return the final world.
-pub fn run_match(w: u16, h: u16, players: u16, seed: u64, ticks: u32, mut each: impl FnMut(&World)) -> World {
+pub fn run_match(
+    w: u16,
+    h: u16,
+    players: u16,
+    seed: u64,
+    ticks: u32,
+    mut each: impl FnMut(&World),
+) -> World {
     let rules = sim::Ruleset::default();
     let starts = sim::maps::ring_starts(w, h, players, rules.core_size);
     let mut world = World::new(rules, w, h, seed, &starts);

@@ -43,7 +43,11 @@ pub fn render(w: &World) -> String {
             break;
         }
         for x in 0..=w.w {
-            out.push(if wall(pt(x, y), pt(x, y + 1)) { '|' } else { ' ' });
+            out.push(if wall(pt(x, y), pt(x, y + 1)) {
+                '|'
+            } else {
+                ' '
+            });
             if x < w.w {
                 let c = cell(x, y);
                 let drone = w.drones.iter().find(|d| d.pos.cell() == c);

@@ -3,7 +3,7 @@
 //! in the original (docs/mechanics.md §2).
 
 use sim::world::ring;
-use sim::{Cell, Command, DroneKind, Reject, Ruleset, NodeState, World, cell, pt};
+use sim::{Cell, Command, DroneKind, NodeState, Reject, Ruleset, World, cell, pt};
 
 /// 12x12 board: player 0's 2x2 core at (1,1), player 1's at (9,9).
 fn world() -> World {
@@ -39,7 +39,10 @@ fn power_all(w: &mut World, who: u16, pts: &[(u16, u16)]) {
 #[test]
 fn cores_start_claimed() {
     let w = world();
-    assert_eq!(owned(&w, 0), vec![cell(1, 1), cell(2, 1), cell(1, 2), cell(2, 2)]);
+    assert_eq!(
+        owned(&w, 0),
+        vec![cell(1, 1), cell(2, 1), cell(1, 2), cell(2, 2)]
+    );
     assert_eq!(owned(&w, 1).len(), 4);
 }
 
@@ -48,10 +51,25 @@ fn nodes_need_an_orthogonal_neighbour() {
     let mut w = world();
     // The core ring of player 0 spans points (1..=3, 1..=3).
     assert_eq!(w.check(0, Command::PlaceNode { at: pt(4, 1) }), Ok(()));
-    assert_eq!(w.check(0, Command::PlaceNode { at: pt(4, 4) }), Err(Reject::NotAdjacent), "diagonal");
-    assert_eq!(w.check(0, Command::PlaceNode { at: pt(5, 1) }), Err(Reject::NotAdjacent), "two steps");
-    assert_eq!(w.check(0, Command::PlaceNode { at: pt(2, 2) }), Ok(()), "interior point of own core");
-    assert_eq!(w.check(0, Command::PlaceNode { at: pt(3, 3) }), Err(Reject::Occupied));
+    assert_eq!(
+        w.check(0, Command::PlaceNode { at: pt(4, 4) }),
+        Err(Reject::NotAdjacent),
+        "diagonal"
+    );
+    assert_eq!(
+        w.check(0, Command::PlaceNode { at: pt(5, 1) }),
+        Err(Reject::NotAdjacent),
+        "two steps"
+    );
+    assert_eq!(
+        w.check(0, Command::PlaceNode { at: pt(2, 2) }),
+        Ok(()),
+        "interior point of own core"
+    );
+    assert_eq!(
+        w.check(0, Command::PlaceNode { at: pt(3, 3) }),
+        Err(Reject::Occupied)
+    );
     // Chains: an unpowered node counts as a neighbour.
     w.apply(0, Command::PlaceNode { at: pt(4, 1) }).unwrap();
     assert_eq!(w.check(0, Command::PlaceNode { at: pt(5, 1) }), Ok(()));
@@ -61,7 +79,20 @@ fn nodes_need_an_orthogonal_neighbour() {
 fn e1_full_boundary_without_centre_captures() {
     let mut w = world();
     // 2x2 block of cells (5..7, 5..7): 8 boundary points, centre (6,6) left empty.
-    power_all(&mut w, 0, &[(5, 5), (6, 5), (7, 5), (7, 6), (7, 7), (6, 7), (5, 7), (5, 6)]);
+    power_all(
+        &mut w,
+        0,
+        &[
+            (5, 5),
+            (6, 5),
+            (7, 5),
+            (7, 6),
+            (7, 7),
+            (6, 7),
+            (5, 7),
+            (5, 6),
+        ],
+    );
     for c in [cell(5, 5), cell(6, 5), cell(5, 6), cell(6, 6)] {
         assert_eq!(w.owner(c), Some(0));
     }
@@ -86,7 +117,18 @@ fn e3_l_shape_captures_without_any_full_rectangle() {
     let mut w = world();
     // 3x3 block at (5..8, 5..8) minus its top-right cell (7,5): 12 boundary points.
     let boundary = [
-        (5, 5), (6, 5), (7, 5), (7, 6), (8, 6), (8, 7), (8, 8), (7, 8), (6, 8), (5, 8), (5, 7), (5, 6),
+        (5, 5),
+        (6, 5),
+        (7, 5),
+        (7, 6),
+        (8, 6),
+        (8, 7),
+        (8, 8),
+        (7, 8),
+        (6, 8),
+        (5, 8),
+        (5, 7),
+        (5, 6),
     ];
     power_all(&mut w, 0, &boundary);
     let got: Vec<Cell> = owned(&w, 0).into_iter().filter(|c| c.x >= 5).collect();
@@ -142,7 +184,14 @@ fn rigger_powers_placed_nodes_and_claims_follow() {
     for p in [pt(4, 1), pt(4, 2), pt(4, 3)] {
         w.apply(0, Command::PlaceNode { at: p }).unwrap();
     }
-    w.apply(0, Command::Spawn { kind: DroneKind::Rigger, at: cell(1, 1) }).unwrap();
+    w.apply(
+        0,
+        Command::Spawn {
+            kind: DroneKind::Rigger,
+            at: cell(1, 1),
+        },
+    )
+    .unwrap();
     run_secs(&mut w, 20);
     assert_eq!(w.owner(cell(3, 1)), Some(0));
     assert_eq!(w.owner(cell(3, 2)), Some(0));
@@ -150,10 +199,20 @@ fn rigger_powers_placed_nodes_and_claims_follow() {
 
 #[test]
 fn sapper_knocks_out_a_rival_node_and_the_core_drains() {
-    let rules = Ruleset { core_integrity_ms: 2_500, ..Ruleset::default() };
+    let rules = Ruleset {
+        core_integrity_ms: 2_500,
+        ..Ruleset::default()
+    };
     let mut w = World::new(rules, 8, 8, 3, &[cell(1, 1), cell(5, 5)]);
     w.players[0].energy = 1_000_000;
-    w.apply(0, Command::Spawn { kind: DroneKind::Sapper, at: cell(1, 1) }).unwrap();
+    w.apply(
+        0,
+        Command::Spawn {
+            kind: DroneKind::Sapper,
+            at: cell(1, 1),
+        },
+    )
+    .unwrap();
     let mut eliminated = false;
     for _ in 0..100 * w.rules.tick_hz {
         w.step(&[]);
@@ -174,7 +233,14 @@ fn lancer_destroys_a_rival_drone() {
     w.players[1].energy = 1_000_000;
     // An idle rival rigger standing on neutral ground.
     w.force_drone(1, DroneKind::Rigger, cell(6, 6));
-    w.apply(0, Command::Spawn { kind: DroneKind::Lancer, at: cell(1, 1) }).unwrap();
+    w.apply(
+        0,
+        Command::Spawn {
+            kind: DroneKind::Lancer,
+            at: cell(1, 1),
+        },
+    )
+    .unwrap();
     run_secs(&mut w, 50);
     assert!(w.drones.iter().all(|d| d.owner == 0));
 }
@@ -193,7 +259,13 @@ fn income_rises_with_share_with_diminishing_returns() {
 fn rejected_commands_change_nothing() {
     let w = world();
     let before = w.state_hash();
-    let rej = w.check(0, Command::Spawn { kind: DroneKind::Lancer, at: cell(9, 9) });
+    let rej = w.check(
+        0,
+        Command::Spawn {
+            kind: DroneKind::Lancer,
+            at: cell(9, 9),
+        },
+    );
     assert_eq!(rej, Err(Reject::NotOwnCell));
     assert_eq!(before, w.state_hash());
 }
@@ -203,7 +275,14 @@ fn drones_inside_their_own_claim_are_safe_from_ground_lancers() {
     let mut w = world();
     w.players[0].energy = 1_000_000;
     w.force_drone(1, DroneKind::Rigger, cell(9, 9)); // inside player 1's core
-    w.apply(0, Command::Spawn { kind: DroneKind::Lancer, at: cell(1, 1) }).unwrap();
+    w.apply(
+        0,
+        Command::Spawn {
+            kind: DroneKind::Lancer,
+            at: cell(1, 1),
+        },
+    )
+    .unwrap();
     run_secs(&mut w, 50);
     assert_eq!(w.drones.iter().filter(|d| d.owner == 1).count(), 1);
 }
@@ -227,7 +306,12 @@ fn ground_drones_never_enter_rival_claims() {
         w.step(&[]);
         for d in w.drones.iter().filter(|d| d.owner == 1) {
             let o = w.owner(d.pos.cell());
-            assert!(o.is_none() || o == Some(1), "drone {} entered a rival cell at {:?}", d.id, d.pos.cell());
+            assert!(
+                o.is_none() || o == Some(1),
+                "drone {} entered a rival cell at {:?}",
+                d.id,
+                d.pos.cell()
+            );
         }
     }
 }
@@ -241,13 +325,20 @@ fn closing_a_loop_destroys_rival_drones_inside() {
         w.force_node(p, 0, NodeState::Powered);
     }
     w.update_claims();
-    assert!(!w.drones.iter().any(|d| d.id == victim), "rival drone should be destroyed");
+    assert!(
+        !w.drones.iter().any(|d| d.id == victim),
+        "rival drone should be destroyed"
+    );
     assert!(w.drones.iter().any(|d| d.id == own), "own drone survives");
 }
 
 #[test]
 fn claiming_a_cell_collects_its_shard() {
-    let rules = Ruleset { shards_at_start: 0, shard_every_ms: 0, ..Ruleset::default() };
+    let rules = Ruleset {
+        shards_at_start: 0,
+        shard_every_ms: 0,
+        ..Ruleset::default()
+    };
     let mut w = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
     w.force_shard(cell(6, 6));
     assert!(w.shard_at(cell(6, 6)));
@@ -258,9 +349,18 @@ fn claiming_a_cell_collects_its_shard() {
 
 #[test]
 fn shards_appear_over_time_on_neutral_cells() {
-    let rules = Ruleset { shards_at_start: 2, shard_every_ms: 5_000, ..Ruleset::default() };
+    let rules = Ruleset {
+        shards_at_start: 2,
+        shard_every_ms: 5_000,
+        ..Ruleset::default()
+    };
     let mut w = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
-    let count = |w: &World| (0..12).flat_map(|y| (0..12).map(move |x| cell(x, y))).filter(|&c| w.shard_at(c)).count();
+    let count = |w: &World| {
+        (0..12)
+            .flat_map(|y| (0..12).map(move |x| cell(x, y)))
+            .filter(|&c| w.shard_at(c))
+            .count()
+    };
     assert_eq!(count(&w), 2);
     run_secs(&mut w, 15);
     assert_eq!(count(&w), 5);
@@ -269,7 +369,10 @@ fn shards_appear_over_time_on_neutral_cells() {
 #[test]
 fn per_second_rates_are_exact_at_any_tick_rate() {
     for hz in [20, 30, 60, 144] {
-        let r = Ruleset { tick_hz: hz, ..Ruleset::default() };
+        let r = Ruleset {
+            tick_hz: hz,
+            ..Ruleset::default()
+        };
         for per_sec in [1, 7, 100, 2_000, 12_345] {
             let total: i64 = (0..hz * 3).map(|t| r.per_tick(per_sec, t)).sum();
             assert_eq!(total, per_sec * 3, "hz {hz} rate {per_sec}");
@@ -281,7 +384,11 @@ fn per_second_rates_are_exact_at_any_tick_rate() {
 fn same_match_length_in_seconds_at_20_and_60_hz() {
     // Income over 10 s matches across tick rates.
     for hz in [20, 60] {
-        let rules = Ruleset { tick_hz: hz, shards_at_start: 0, ..Ruleset::default() };
+        let rules = Ruleset {
+            tick_hz: hz,
+            shards_at_start: 0,
+            ..Ruleset::default()
+        };
         let mut w = World::new(rules, 12, 12, 1, &[cell(1, 1), cell(9, 9)]);
         let e0 = w.players[0].energy;
         run_secs(&mut w, 10);

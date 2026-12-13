@@ -31,13 +31,19 @@ pub const fn cell(x: u16, y: u16) -> Cell {
 
 impl Point {
     pub fn pos(self) -> Pos {
-        Pos { x: i32::from(self.x) * UNIT, y: i32::from(self.y) * UNIT }
+        Pos {
+            x: i32::from(self.x) * UNIT,
+            y: i32::from(self.y) * UNIT,
+        }
     }
 }
 
 impl Cell {
     pub fn centre(self) -> Pos {
-        Pos { x: i32::from(self.x) * UNIT + UNIT / 2, y: i32::from(self.y) * UNIT + UNIT / 2 }
+        Pos {
+            x: i32::from(self.x) * UNIT + UNIT / 2,
+            y: i32::from(self.y) * UNIT + UNIT / 2,
+        }
     }
     pub fn corners(self) -> [Point; 4] {
         let (x, y) = (self.x, self.y);
@@ -75,6 +81,9 @@ impl Pos {
     }
 
     pub fn cell(self) -> Cell {
-        Cell { x: (self.x / UNIT) as u16, y: (self.y / UNIT) as u16 }
+        Cell {
+            x: (self.x / UNIT) as u16,
+            y: (self.y / UNIT) as u16,
+        }
     }
 }

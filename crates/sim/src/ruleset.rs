@@ -81,7 +81,13 @@ impl Default for Ruleset {
             tick_hz: 60,
             start_energy: 50_000,
             base_income: 2_000,
-            share_income: vec![(0, 0), (100, 3_000), (250, 6_000), (500, 9_000), (1000, 12_000)],
+            share_income: vec![
+                (0, 0),
+                (100, 3_000),
+                (250, 6_000),
+                (500, 9_000),
+                (1000, 12_000),
+            ],
             upkeep: 100,
             node_cost: 1_000,
             core_size: 2,
@@ -93,9 +99,30 @@ impl Default for Ruleset {
             shard_every_ms: 30_000,
             lancer_replan_ms: 500,
             drones: [
-                DroneSpec { cost: 25_000, hp: 60, speed: 600, reach: 96, damage: 0, flying: false },
-                DroneSpec { cost: 45_000, hp: 100, speed: 800, reach: 400, damage: 80, flying: false },
-                DroneSpec { cost: 60_000, hp: 80, speed: 500, reach: 96, damage: 0, flying: false },
+                DroneSpec {
+                    cost: 25_000,
+                    hp: 60,
+                    speed: 600,
+                    reach: 96,
+                    damage: 0,
+                    flying: false,
+                },
+                DroneSpec {
+                    cost: 45_000,
+                    hp: 100,
+                    speed: 800,
+                    reach: 400,
+                    damage: 80,
+                    flying: false,
+                },
+                DroneSpec {
+                    cost: 60_000,
+                    hp: 80,
+                    speed: 500,
+                    reach: 96,
+                    damage: 0,
+                    flying: false,
+                },
             ],
         }
     }
@@ -136,7 +163,12 @@ impl Ruleset {
     pub fn hash(&self) -> u64 {
         let mut h = Fnv64::default();
         h.bytes(self.id.as_bytes());
-        for v in [self.start_energy, self.base_income, self.upkeep, self.node_cost] {
+        for v in [
+            self.start_energy,
+            self.base_income,
+            self.upkeep,
+            self.node_cost,
+        ] {
             h.i64(v);
         }
         for &(s, v) in &self.share_income {

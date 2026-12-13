@@ -38,7 +38,12 @@ fn ground_drones_stay_out_of_rival_claims_in_real_matches() {
         ai::run_match(16, 16, 4, seed, 4000, |w| {
             for d in &w.drones {
                 let o = w.owner(d.pos.cell());
-                assert!(o.is_none() || o == Some(d.owner), "seed {seed} tick {}: drone {} in a rival cell", w.tick, d.id);
+                assert!(
+                    o.is_none() || o == Some(d.owner),
+                    "seed {seed} tick {}: drone {} in a rival cell",
+                    w.tick,
+                    d.id
+                );
             }
         });
     }

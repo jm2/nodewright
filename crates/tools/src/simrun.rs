@@ -47,5 +47,11 @@ fn main() {
         );
     }
     let hz = world.rules.tick_hz;
-    println!("time={}s ({} Hz) drones={} hash={:016x}", world.tick / hz, hz, world.drones.len(), world.state_hash());
+    println!(
+        "time={}s ({} Hz) drones={} hash={:016x}",
+        world.tick / hz,
+        hz,
+        world.drones.len(),
+        world.state_hash()
+    );
 }

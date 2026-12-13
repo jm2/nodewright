@@ -159,14 +159,18 @@ impl World {
 
     /// Put a shard on a random neutral cell without one (if any).
     fn spawn_shard(&mut self) {
-        let free: Vec<usize> = (0..self.cells.len()).filter(|&i| self.cells[i].is_none() && !self.shards[i]).collect();
+        let free: Vec<usize> = (0..self.cells.len())
+            .filter(|&i| self.cells[i].is_none() && !self.shards[i])
+            .collect();
         if free.is_empty() {
             return;
         }
         let i = free[self.rng.below(free.len() as u32) as usize];
         self.shards[i] = true;
         let w = usize::from(self.w);
-        self.events.push(Event::ShardAppeared { cell: cell((i % w) as u16, (i / w) as u16) });
+        self.events.push(Event::ShardAppeared {
+            cell: cell((i % w) as u16, (i / w) as u16),
+        });
     }
 
     pub fn shard_at(&self, c: Cell) -> bool {
@@ -179,7 +183,15 @@ impl World {
         let id = self.next_drone;
         self.next_drone += 1;
         let hp = self.rules.spec(kind).hp;
-        self.drones.push(Drone { id, owner, kind, pos: at.centre(), hp, target: None, path: Vec::new() });
+        self.drones.push(Drone {
+            id,
+            owner,
+            kind,
+            pos: at.centre(),
+            hp,
+            target: None,
+            path: Vec::new(),
+        });
         id
     }
 
@@ -205,10 +217,18 @@ impl World {
         c.x < self.w && c.y < self.h
     }
     pub fn node(&self, p: Point) -> Option<&Node> {
-        if self.point_in(p) { self.nodes[self.pidx(p)].as_ref() } else { None }
+        if self.point_in(p) {
+            self.nodes[self.pidx(p)].as_ref()
+        } else {
+            None
+        }
     }
     pub fn owner(&self, c: Cell) -> Option<PlayerId> {
-        if self.cell_in(c) { self.cells[self.cidx(c)] } else { None }
+        if self.cell_in(c) {
+            self.cells[self.cidx(c)]
+        } else {
+            None
+        }
     }
     pub fn nodes(&self) -> impl Iterator<Item = (Point, &Node)> {
         let w1 = self.w + 1;
@@ -225,7 +245,9 @@ impl World {
         let (x, y) = (i32::from(p.x), i32::from(p.y));
         [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
             .into_iter()
-            .filter(move |&(a, b)| a >= 0 && b >= 0 && a <= i32::from(self.w) && b <= i32::from(self.h))
+            .filter(move |&(a, b)| {
+                a >= 0 && b >= 0 && a <= i32::from(self.w) && b <= i32::from(self.h)
+            })
             .map(|(a, b)| pt(a as u16, b as u16))
     }
     pub fn share_permille(&self, who: PlayerId) -> u32 {
@@ -233,7 +255,11 @@ impl World {
         self.players[usize::from(who)].cells_owned * 1000 / total.max(1)
     }
     pub fn alive_players(&self) -> Vec<PlayerId> {
-        self.players.iter().filter(|p| p.alive).map(|p| p.id).collect()
+        self.players
+            .iter()
+            .filter(|p| p.alive)
+            .map(|p| p.id)
+            .collect()
     }
 
     // ---------- commands ----------
@@ -252,11 +278,15 @@ impl World {
                 if self.node(at).is_some() {
                     return Err(Reject::Occupied);
                 }
-                if !self.neighbours(at).any(|n| matches!(self.node(n), Some(s) if s.owner == who)) {
+                if !self
+                    .neighbours(at)
+                    .any(|n| matches!(self.node(n), Some(s) if s.owner == who))
+                {
                     return Err(Reject::NotAdjacent);
                 }
                 // A point strictly inside a rival's claim can't take a node.
-                let around: Vec<Option<PlayerId>> = self.cells_around(at).map(|c| self.owner(c)).collect();
+                let around: Vec<Option<PlayerId>> =
+                    self.cells_around(at).map(|c| self.owner(c)).collect();
                 if !around.is_empty() && around.iter().all(|o| matches!(o, Some(q) if *q != who)) {
                     return Err(Reject::InsideRivalClaim);
                 }
@@ -284,7 +314,9 @@ impl World {
         let (x, y) = (i32::from(p.x), i32::from(p.y));
         [(x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)]
             .into_iter()
-            .filter(move |&(a, b)| a >= 0 && b >= 0 && a < i32::from(self.w) && b < i32::from(self.h))
+            .filter(move |&(a, b)| {
+                a >= 0 && b >= 0 && a < i32::from(self.w) && b < i32::from(self.h)
+            })
             .map(|(a, b)| cell(a as u16, b as u16))
     }
 
@@ -300,7 +332,15 @@ impl World {
                 self.players[usize::from(who)].energy -= spec.cost;
                 let id = self.next_drone;
                 self.next_drone += 1;
-                self.drones.push(Drone { id, owner: who, kind, pos: at.centre(), hp: spec.hp, target: None, path: Vec::new() });
+                self.drones.push(Drone {
+                    id,
+                    owner: who,
+                    kind,
+                    pos: at.centre(),
+                    hp: spec.hp,
+                    target: None,
+                    path: Vec::new(),
+                });
             }
         }
         Ok(())
@@ -315,7 +355,13 @@ impl World {
 
     fn put_node(&mut self, p: Point, owner: PlayerId, state: NodeState) {
         let i = self.pidx(p);
-        self.nodes[i] = Some(Node { owner, state, power_work: 0, sap_work: 0, dark_for: 0 });
+        self.nodes[i] = Some(Node {
+            owner,
+            state,
+            power_work: 0,
+            sap_work: 0,
+            dark_for: 0,
+        });
     }
 
     // ---------- tick ----------
@@ -353,7 +399,9 @@ impl World {
             let every = self.rules.ticks(self.rules.lancer_replan_ms).max(1);
             let replan = d.kind == DroneKind::Lancer && (self.tick + d.id).is_multiple_of(every);
             if replan || !self.target_valid(d) {
-                let (t, path) = self.plan(d).map_or((None, Vec::new()), |(t, p)| (Some(t), p));
+                let (t, path) = self
+                    .plan(d)
+                    .map_or((None, Vec::new()), |(t, p)| (Some(t), p));
                 self.drones[i].target = t;
                 self.drones[i].path = path;
             }
@@ -362,7 +410,11 @@ impl World {
             let spec = self.rules.spec(d.kind).clone();
             let goal = match t {
                 Target::Node(p) => p.pos(),
-                Target::Drone(id) => self.drones.iter().find(|o| o.id == id).map_or(d.pos, |o| o.pos),
+                Target::Drone(id) => self
+                    .drones
+                    .iter()
+                    .find(|o| o.id == id)
+                    .map_or(d.pos, |o| o.pos),
             };
             let reach = i64::from(spec.reach);
             if d.pos.dist2(goal) <= reach * reach {
@@ -383,7 +435,9 @@ impl World {
             // the drone never stands on the lattice point itself.
             let dest = match (d.path.last(), t) {
                 (Some(&c), _) => c.centre(),
-                (None, Target::Node(p)) => p.pos().step_towards(d.pos.cell().centre(), spec.reach / 2),
+                (None, Target::Node(p)) => {
+                    p.pos().step_towards(d.pos.cell().centre(), spec.reach / 2)
+                }
                 (None, Target::Drone(_)) => goal,
             };
             let step = self.rules.per_tick(i64::from(spec.speed), self.tick) as i32;
@@ -444,7 +498,9 @@ impl World {
         let (x, y) = (i32::from(c.x), i32::from(c.y));
         [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
             .into_iter()
-            .filter(move |&(a, b)| a >= 0 && b >= 0 && a < i32::from(self.w) && b < i32::from(self.h))
+            .filter(move |&(a, b)| {
+                a >= 0 && b >= 0 && a < i32::from(self.w) && b < i32::from(self.h)
+            })
             .map(|(a, b)| cell(a as u16, b as u16))
     }
 
@@ -472,7 +528,11 @@ impl World {
                 for (p, s) in self.nodes() {
                     let ok = match d.kind {
                         DroneKind::Rigger => s.owner == d.owner && s.state != NodeState::Powered,
-                        _ => s.owner != d.owner && s.state != NodeState::Dark && self.players[usize::from(s.owner)].alive,
+                        _ => {
+                            s.owner != d.owner
+                                && s.state != NodeState::Dark
+                                && self.players[usize::from(s.owner)].alive
+                        }
                     };
                     if !ok {
                         continue;
@@ -504,7 +564,9 @@ impl World {
         while dist[self.cidx(c)] > 0 {
             path.push(c);
             let dc = dist[self.cidx(c)];
-            c = self.cell_neighbours(c).find(|&n| dist[self.cidx(n)] == dc - 1)?;
+            c = self
+                .cell_neighbours(c)
+                .find(|&n| dist[self.cidx(n)] == dc - 1)?;
         }
         Some((target, path))
     }
@@ -512,7 +574,9 @@ impl World {
     fn work_power(&mut self, p: Point) {
         let need = self.rules.ticks(self.rules.power_ms);
         let i = self.pidx(p);
-        let Some(s) = self.nodes[i].as_mut() else { return };
+        let Some(s) = self.nodes[i].as_mut() else {
+            return;
+        };
         s.power_work += 1;
         if s.power_work >= need {
             s.state = NodeState::Powered;
@@ -528,7 +592,9 @@ impl World {
     fn work_sap(&mut self, p: Point) {
         let need = self.rules.ticks(self.rules.sap_ms);
         let i = self.pidx(p);
-        let Some(s) = self.nodes[i].as_mut() else { return };
+        let Some(s) = self.nodes[i].as_mut() else {
+            return;
+        };
         s.sap_work += 1;
         if s.sap_work >= need {
             s.state = NodeState::Dark;
@@ -584,16 +650,25 @@ impl World {
                         (None, true) => {
                             self.cells[i] = Some(who);
                             newly.push((i, who));
-                            self.events.push(Event::Claimed { player: who, cell: c });
+                            self.events.push(Event::Claimed {
+                                player: who,
+                                cell: c,
+                            });
                             if self.shards[i] {
                                 self.shards[i] = false;
                                 self.players[usize::from(who)].shards += 1;
-                                self.events.push(Event::ShardCollected { player: who, cell: c });
+                                self.events.push(Event::ShardCollected {
+                                    player: who,
+                                    cell: c,
+                                });
                             }
                         }
                         (Some(o), false) if o == who => {
                             self.cells[i] = None;
-                            self.events.push(Event::Released { player: who, cell: c });
+                            self.events.push(Event::Released {
+                                player: who,
+                                cell: c,
+                            });
                         }
                         _ => {}
                     }
@@ -605,7 +680,9 @@ impl World {
             for k in 0..self.drones.len() {
                 let d = &self.drones[k];
                 let ci = self.cidx(d.pos.cell());
-                if !self.rules.spec(d.kind).flying && newly.iter().any(|&(i, who)| i == ci && who != d.owner) {
+                if !self.rules.spec(d.kind).flying
+                    && newly.iter().any(|&(i, who)| i == ci && who != d.owner)
+                {
                     self.drones[k].hp = 0;
                 }
             }
@@ -674,7 +751,8 @@ impl World {
             }
             let who = i as PlayerId;
             let c = self.players[i].core;
-            let intact = (0..cs).all(|dy| (0..cs).all(|dx| self.owner(cell(c.x + dx, c.y + dy)) == Some(who)));
+            let intact = (0..cs)
+                .all(|dy| (0..cs).all(|dx| self.owner(cell(c.x + dx, c.y + dy)) == Some(who)));
             if !intact {
                 self.players[i].integrity -= 1;
                 if self.players[i].integrity <= 0 {
@@ -710,7 +788,8 @@ impl World {
             let who = i as PlayerId;
             let share = self.share_permille(who);
             let drones = self.drones.iter().filter(|d| d.owner == who).count() as i64;
-            let per_sec = self.rules.base_income + self.rules.share_bonus(share) - self.rules.upkeep * drones;
+            let per_sec =
+                self.rules.base_income + self.rules.share_bonus(share) - self.rules.upkeep * drones;
             let delta = self.rules.per_tick(per_sec, self.tick);
             let p = &mut self.players[i];
             p.energy = (p.energy + delta).max(0);
@@ -801,4 +880,3 @@ pub fn ring(c: Cell, size: u16) -> Vec<Point> {
     }
     v
 }
-
