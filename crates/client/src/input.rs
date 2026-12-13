@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Tools, picking and commands: what the pointer is over, what a click
+//! would do, and a ghost showing whether it's allowed.
+
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use proto::Cmd;
+use sim::{Command, DroneKind, Reject, World};
+
+use crate::camera::{MainCamera, Rig, VirtualCursor, cursor_on_board};
+use crate::palette;
+use crate::session::{Session, Status};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Node,
+    Drone(DroneKind),
+}
+
+impl Tool {
+    pub const TRAY: [(Tool, &'static str, &'static str); 5] = [
+        (Tool::Select, "Esc", "Select"),
+        (Tool::Node, "1", "Node"),
+        (Tool::Drone(DroneKind::Rigger), "2", "Rigger"),
+        (Tool::Drone(DroneKind::Lancer), "3", "Lancer"),
+        (Tool::Drone(DroneKind::Sapper), "4", "Sapper"),
+    ];
+}
+
+/// The active tool, what's under the pointer, and whether acting there is
+/// allowed.
+#[derive(Resource, Default)]
+pub struct Pointer {
+    pub tool: Tool,
+    /// Board position under the pointer, in cell units.
+    pub at: Option<Vec2>,
+    pub target: Option<(u16, u16)>,
+    pub verdict: Option<Result<(), Reject>>,
+    /// The last lattice point a drag placed a node on.
+    dragged: Option<(u16, u16)>,
+    /// Gamepad acts at the screen centre until the mouse moves again.
+    pad: bool,
+}
+
+impl Pointer {
+    pub fn with_tool(tool: Tool) -> Pointer {
+        Pointer { tool, ..default() }
+    }
+}
+
+/// A sim world rebuilt from the mirror, for checking moves locally.
+#[derive(Resource, Default)]
+pub struct Preview {
+    rev: u64,
+    pub world: Option<World>,
+}
+
+pub fn refresh_preview(s: Res<Session>, mut pv: ResMut<Preview>) {
+    if pv.rev != s.structure_rev {
+        pv.rev = s.structure_rev;
+        pv.world = s
+            .mirror
+            .as_ref()
+            .and_then(|m| m.preview_world(sim::Ruleset::default()));
+    }
+}
+
+fn command(tool: Tool, (x, y): (u16, u16)) -> Option<Cmd> {
+    match tool {
+        Tool::Select => None,
+        Tool::Node => Some(Cmd::PlaceNode { x, y }),
+        Tool::Drone(k) => Some(Cmd::Spawn {
+            kind: proto::kind_to(k),
+            x,
+            y,
+        }),
+    }
+}
+
+pub fn reject_text(r: Reject) -> &'static str {
+    match r {
+        Reject::NotAdjacent => "A new node must sit next to one of yours.",
+        Reject::Occupied => "There's already a node there.",
+        Reject::InsideRivalClaim => "You can't build inside a rival's territory.",
+        Reject::NotOwnCell => "Drones launch from your own territory.",
+        Reject::CantAfford => "Not enough energy.",
+        Reject::OutOfBoard => "That's off the board.",
+        Reject::NotAlive => "You've been knocked out.",
+        Reject::MatchOver => "The match is over.",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pick_and_act(
+    mut ptr: ResMut<Pointer>,
+    mut s: ResMut<Session>,
+    pv: Res<Preview>,
+    rig: Res<Rig>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
+    gamepads: Query<&Gamepad>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    ui: Query<&bevy::picking::hover::Hovered>,
+    time: Res<Time>,
+    virtual_cursor: Option<Res<VirtualCursor>>,
+) {
+    // Tool selection.
+    for (code, i) in [
+        (KeyCode::Escape, 0),
+        (KeyCode::Digit1, 1),
+        (KeyCode::Digit2, 2),
+        (KeyCode::Digit3, 3),
+        (KeyCode::Digit4, 4),
+    ] {
+        if keys.just_pressed(code) {
+            ptr.tool = Tool::TRAY[i].0;
+        }
+    }
+    if buttons.just_pressed(MouseButton::Right) {
+        ptr.tool = Tool::Select;
+    }
+    let mut pad_act = false;
+    for g in &gamepads {
+        let idx = Tool::TRAY.iter().position(|t| t.0 == ptr.tool).unwrap_or(0);
+        if g.just_pressed(GamepadButton::RightTrigger) {
+            ptr.tool = Tool::TRAY[(idx + 1) % Tool::TRAY.len()].0;
+            ptr.pad = true;
+        }
+        if g.just_pressed(GamepadButton::LeftTrigger) {
+            ptr.tool = Tool::TRAY[(idx + Tool::TRAY.len() - 1) % Tool::TRAY.len()].0;
+            ptr.pad = true;
+        }
+        if g.just_pressed(GamepadButton::East) {
+            ptr.tool = Tool::Select;
+        }
+        if g.just_pressed(GamepadButton::South) {
+            pad_act = true;
+            ptr.pad = true;
+        }
+    }
+    if motion.delta != Vec2::ZERO {
+        ptr.pad = false;
+    }
+
+    // What's under the pointer (or the screen centre, for a gamepad).
+    ptr.at = if ptr.pad {
+        Some(rig.focus)
+    } else {
+        let fallback = virtual_cursor.and_then(|v| v.0);
+        camera
+            .single()
+            .ok()
+            .and_then(|(c, t)| cursor_on_board(window.single().ok(), fallback, c, t))
+    };
+    let (Some(m), Some(me)) = (s.mirror.as_ref(), s.you()) else {
+        return;
+    };
+    let (w, h) = (m.w, m.h);
+    ptr.target = ptr.at.and_then(|p| match ptr.tool {
+        Tool::Select => None,
+        Tool::Node => {
+            let (x, y) = (p.x.round(), p.y.round());
+            (x >= 0.0 && y >= 0.0 && x <= f32::from(w) && y <= f32::from(h))
+                .then_some((x as u16, y as u16))
+        }
+        Tool::Drone(_) => {
+            let (x, y) = (p.x.floor(), p.y.floor());
+            (x >= 0.0 && y >= 0.0 && x < f32::from(w) && y < f32::from(h))
+                .then_some((x as u16, y as u16))
+        }
+    });
+    ptr.verdict = match (ptr.target.and_then(|t| command(ptr.tool, t)), &pv.world) {
+        (Some(c), Some(world)) => c.to_sim().map(|c: Command| world.check(me, c)),
+        _ => None,
+    };
+
+    // Acting. Clicks on the HUD don't reach the board.
+    let over_ui = ui.iter().any(|h| h.get());
+    if s.status != Status::Playing || over_ui {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let click = buttons.just_pressed(MouseButton::Left) || pad_act;
+    // Holding the button with the node tool draws a chain of nodes.
+    let drag =
+        ptr.tool == Tool::Node && buttons.pressed(MouseButton::Left) && ptr.dragged != ptr.target;
+    if !buttons.pressed(MouseButton::Left) {
+        ptr.dragged = None;
+    }
+    if let (Some(t), true) = (ptr.target, click || drag) {
+        let Some(cmd) = command(ptr.tool, t) else {
+            return;
+        };
+        match ptr.verdict {
+            Some(Ok(())) | None => {
+                s.send(cmd);
+                ptr.dragged = Some(t);
+            }
+            Some(Err(r)) if click => s.toast(now, reject_text(r), true),
+            Some(Err(_)) => {}
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct Ghost;
+
+#[derive(Resource)]
+pub struct GhostKit {
+    ok: Handle<StandardMaterial>,
+    bad: Handle<StandardMaterial>,
+    point: Handle<Mesh>,
+    cell: Handle<Mesh>,
+}
+
+pub fn setup_ghost(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let add = |m: &mut Assets<StandardMaterial>, c: Color| {
+        m.add(StandardMaterial {
+            base_color: c.with_alpha(0.5),
+            emissive: palette::glow(c, 3.0),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        })
+    };
+    let kit = GhostKit {
+        ok: add(&mut mats, Color::srgb(0.6, 1.0, 0.75)),
+        bad: add(&mut mats, palette::DANGER),
+        point: meshes.add(Cylinder::new(0.13, 0.5).mesh().resolution(6).build()),
+        cell: meshes.add(Cuboid::new(0.9, 0.04, 0.9)),
+    };
+    commands.spawn((
+        Ghost,
+        Mesh3d(kit.point.clone()),
+        MeshMaterial3d(kit.ok.clone()),
+        Transform::default(),
+        Visibility::Hidden,
+        bevy::light::NotShadowCaster,
+    ));
+    commands.insert_resource(kit);
+}
+
+pub fn show_ghost(
+    ptr: Res<Pointer>,
+    kit: Res<GhostKit>,
+    mut q: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &mut Mesh3d,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        With<Ghost>,
+    >,
+) {
+    let Ok((mut tf, mut vis, mut mesh, mut mat)) = q.single_mut() else {
+        return;
+    };
+    let Some((x, y)) = ptr.target else {
+        *vis = Visibility::Hidden;
+        return;
+    };
+    *vis = Visibility::Visible;
+    let ok = !matches!(ptr.verdict, Some(Err(_)));
+    mat.0 = if ok { kit.ok.clone() } else { kit.bad.clone() };
+    let (fx, fy) = (f32::from(x), f32::from(y));
+    if ptr.tool == Tool::Node {
+        mesh.0 = kit.point.clone();
+        *tf = Transform::from_xyz(fx, 0.25, fy);
+    } else {
+        mesh.0 = kit.cell.clone();
+        *tf = Transform::from_xyz(fx + 0.5, 0.03, fy + 0.5);
+    }
+}

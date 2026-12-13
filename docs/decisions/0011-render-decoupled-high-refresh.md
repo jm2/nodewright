@@ -52,3 +52,20 @@ raw snapshot states would look choppy on a high-refresh display.
   on LAN), and immediate local feedback masks even that.
 - Engine choice (ADR 0009) is weighed partly on the tools it gives artists for
   rich visuals.
+
+## Implementation notes (2026-12-13)
+
+- The client draws drones one snapshot interval behind the newest drone
+  frame, interpolating between the two latest positions, and steers each
+  model's heading towards its direction of travel.
+- The territory is one texture with a block of texels per cell, patterned per
+  player. Only changed cells are repainted, and the texture is left untouched
+  (no re-upload) when a snapshot changes no cells. Claim borders are rebuilt
+  per player only when that player's cells change.
+- Measured on an AMD RX 6400 (an entry-level GPU) at 1920×1080, release
+  build, 16 players on 64×64 with bloom and shadows on: about 350 fps both
+  zoomed in and at the strategic view. Shadows cost about 20% and bloom about
+  12%; both can be turned off (`--no-shadows`, `--no-bloom`). The frame-time
+  readout is in the HUD's bottom-left corner.
+- Instancing hasn't been needed yet: Bevy batches identical mesh and material
+  pairs on the GPU.

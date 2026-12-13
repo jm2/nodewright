@@ -53,3 +53,25 @@ we switch.
   - touch input and an iOS build;
   - one rich effect (the capture ripple with bloom), timed against the same
     effect in Godot as a sanity check.
+
+## Implementation notes (2026-12-13)
+
+- **Version:** Bevy 0.20 (`crates/client`). 0.20 changes that tripped us:
+  buttons are headless widgets (`ui_widgets::Button` firing `Activate`, with
+  `Hovered` and `Pressed` in place of `Interaction`), and `BorderRadius` is a
+  field of `Node`.
+- **Spike result:** the capture ripple with bloom, the glowing claim walls
+  and the light columns took a few dozen lines each: emissive materials over
+  HDR bloom and the TonyMcMapface tonemapper, no custom shaders. That's well
+  within the effort bar set above, so we stay on Bevy for now. Particle-heavy
+  effects (drone hits, sapping) are the next test of the bar.
+- **Offscreen frames:** `--screenshot PATH --after SECS` renders to an image
+  through `ScheduleRunnerPlugin` with winit disabled, so frames can be checked
+  on machines with no display (and in CI). winit's `Continuous` mode doesn't
+  tick without a window, which is why winit is swapped out rather than
+  reconfigured.
+- **Real-window checks without a desktop:** Xvfb plus Mesa's lavapipe Vulkan
+  driver runs the windowed client at 13–20 fps, enough to drive it with
+  xdotool. Without a window manager the window never gets focus, so give it
+  focus explicitly (`xdotool windowfocus`) or keyboard input is dropped.
+- Touch input and an iOS build are still to come.

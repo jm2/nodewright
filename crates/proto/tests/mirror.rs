@@ -4,7 +4,7 @@
 use proto::{
     Deframer, DroneFrame, DroneView, Mirror, Publisher, ServerMsg, Structure, decode, encode, frame,
 };
-use sim::{NodeState, Ruleset, World, cell, pt};
+use sim::{DroneKind, NodeState, Ruleset, World, cell, pt};
 
 fn assert_matches(m: &Mirror, w: &World) {
     for y in 0..=w.h {
@@ -176,16 +176,27 @@ fn deframer_reassembles_split_and_joined_frames() {
 }
 
 #[test]
-fn preview_world_rebuilds_claims_from_the_mirror() {
+fn preview_world_rebuilds_claims_drones_and_energy_from_the_mirror() {
     let rules = Ruleset::default();
-    let world = World::new(rules.clone(), 12, 12, 1, &[cell(1, 1), cell(9, 9)]);
+    let mut world = World::new(rules.clone(), 12, 12, 1, &[cell(1, 1), cell(9, 9)]);
+    world.force_drone(1, DroneKind::Lancer, cell(4, 7));
     let mut p = Publisher::new(&world);
     let mut m = Mirror::new(12, 12);
     m.apply_keyframe(&{
         p.delta(&world);
         p.keyframe(&world)
     });
+    for f in Publisher::drone_frames(&world) {
+        m.apply_drones(f);
+    }
     let w = m.preview_world(rules).unwrap();
+    assert_eq!(w.players[0].energy, world.players[0].energy);
+    assert_eq!(w.drones.len(), 1);
+    let d = &w.drones[0];
+    assert_eq!(
+        (d.owner, d.kind, d.pos),
+        (1, DroneKind::Lancer, cell(4, 7).centre())
+    );
     for y in 0..12 {
         for x in 0..12 {
             assert_eq!(w.owner(cell(x, y)), world.owner(cell(x, y)));

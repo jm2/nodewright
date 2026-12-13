@@ -2264,7 +2264,11 @@ dependencies = [
 name = "client"
 version = "0.0.1"
 dependencies = [
+ "ai",
  "bevy",
+ "net",
+ "proto",
+ "sim",
 ]
 
 [[package]]

@@ -13,11 +13,36 @@ Status: early prototype. Working so far:
 - `crates/tools`: a match runner with an ASCII view, and the balance runner.
 - `crates/proto`: the wire protocol and the client's world mirror.
 - `crates/net`: the authoritative server, QUIC links and LAN discovery.
-
-The graphical client (`crates/client`, Bevy) is in progress.
+- `crates/client`: the Bevy game client (art direction D in
+  [docs/art](docs/art/README.md)): board, territory, units, the RTS camera,
+  placement with local previews, HUD and lobby.
 
 ```sh
-cargo test                       # rules and determinism tests
+cargo run --release --bin nodewright                       # you against one AI
+cargo run --release --bin nodewright -- --ai 3 --size 32   # four-player free-for-all
+cargo run --release --bin nodewright -- --host --humans 2 --ai 2   # host on the LAN
+cargo run --release --bin nodewright -- --join 192.168.1.20 [--fp HEX]
+cargo run --release --bin nodewright -- --find             # join the first open LAN game
+```
+
+Playing: 1 node, 2 rigger, 3 lancer, 4 sapper, Esc or right-click to cancel.
+Hold the button with the node tool to lay a chain. Wheel zooms (the view tilts
+down to a map as you pull out), Q/E or the horizontal wheel rotates, WASD or
+middle-drag pans, Tab toggles the overview. A gamepad's right stick zooms and
+rotates, the left stick moves, A acts, the triggers change tools.
+
+For checking visuals without a display, the client renders one frame
+offscreen and exits:
+
+```sh
+nodewright --ai 3 --screenshot shot.png --after 30 [--res 1920x1080] \
+           [--view X,Y,ZOOM,YAW] [--cursor PX,PY --tool 1]
+```
+
+Other tools:
+
+```sh
+cargo test                       # rules, protocol, networking and client tests
 cargo run --release --bin simrun -- --size 12 --players 2 --seed 3
 cargo run --release --bin balance -- --seeds 256 --rotate all   # AI-vs-AI stats, see docs/balance.md
 cargo run --release --bin nodewright-server -- --humans 2 --ai 2  # headless LAN host

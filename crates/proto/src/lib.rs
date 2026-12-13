@@ -662,9 +662,9 @@ impl Mirror {
         (x, y)
     }
 
-    /// A `sim::World` holding this mirror's nodes and claims, for local
-    /// previews ("would placing here close a loop?"). Drones and energy are
-    /// not included.
+    /// A `sim::World` holding this mirror's nodes, claims, energy and drones
+    /// (each at its cell centre), for local previews ("would placing here
+    /// close a loop?") and client-side bots.
     pub fn preview_world(&self, rules: sim::Ruleset) -> Option<World> {
         let cores: Vec<Cell> = self
             .players
@@ -696,6 +696,18 @@ impl Mirror {
         for p in &self.players {
             w.players[usize::from(p.id)].energy = p.energy;
             w.players[usize::from(p.id)].alive = p.alive;
+        }
+        let cell_of = |v: u16| {
+            (i32::from(v) * POS_DIV / sim::geom::UNIT).clamp(0, i32::from(u16::MAX)) as u16
+        };
+        for t in self.drones.values() {
+            if let Some(kind) = kind_from(t.kind) {
+                let c = cell(
+                    cell_of(t.cur.1).min(self.w.saturating_sub(1)),
+                    cell_of(t.cur.2).min(self.h.saturating_sub(1)),
+                );
+                w.force_drone(t.owner, kind, c);
+            }
         }
         Some(w)
     }

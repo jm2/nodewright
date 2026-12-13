@@ -12,6 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 bevy = "0.20"
+sim = { path = "../sim" }
+ai = { path = "../ai" }
+proto = { path = "../proto" }
+net = { path = "../net" }
 
 # Rendering code is float maths by nature, so the client doesn't take the
 # workspace's float_arithmetic ban (that guards the deterministic sim).

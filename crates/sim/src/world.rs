@@ -223,7 +223,8 @@ impl World {
         self.cell_in(c) && self.shards[self.cidx(c)]
     }
 
-    /// Add a drone directly, bypassing cost and placement. For tests and tools only.
+    /// Add a drone directly, bypassing cost and placement. For tests, tools
+    /// and rebuilding a client's preview world.
     #[doc(hidden)]
     pub fn force_drone(&mut self, owner: PlayerId, kind: DroneKind, at: Cell) -> u32 {
         let id = self.next_drone;
@@ -241,8 +242,6 @@ impl World {
         id
     }
 
-    /// Put a shard on a cell directly. For tests and tools only.
-    #[doc(hidden)]
     /// Empty the board: no nodes, claims, shards or drones (players stay).
     /// With [`force_node`](Self::force_node) and [`force_owner`](Self::force_owner)
     /// this rebuilds a world from a client's mirror, for local previews.
@@ -269,6 +268,8 @@ impl World {
         self.cells[i] = owner;
     }
 
+    /// Put a shard on a cell directly. For tests and tools only.
+    #[doc(hidden)]
     pub fn force_shard(&mut self, c: Cell) {
         let i = self.cidx(c);
         self.shards[i] = true;
