@@ -82,6 +82,13 @@ around claims cell by cell.)
 
 - Tick 60 Hz, with the ruleset in real units (per second, ms). Energy is an
   integer in milli-units.
+- **Simultaneous actions are fair.** Players act in a turn order that rotates
+  every tick, so no player id wins every same-tick conflict (two nodes on
+  one point, two loops closing at once). Drone tie-breaks have no preferred
+  direction. See [balance.md](balance.md).
+- **Win conditions** are ruleset flags. Last core standing is always on.
+  Dominion (hold X‰ of the board for T ms) and a time limit (largest share
+  wins, a tie plays on) are optional.
 - Placing a node costs energy, with a small surcharge per step of graph
   distance from your core, so tentacles are a choice.
 - Claim test: when a node's state changes, re-run the enclosure flood fill

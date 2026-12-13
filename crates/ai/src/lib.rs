@@ -53,11 +53,22 @@ impl Expander {
             (DroneKind::Lancer, 1 + minutes.min(3)),
             (DroneKind::Sapper, minutes.min(4)),
         ];
+        // Launch from the core cell nearest the middle of the board, so every
+        // start position sends its drones out from the same relative corner.
+        let cs = r.core_size;
+        let launch = (0..cs * cs)
+            .map(|i| cell(me.core.x + i % cs, me.core.y + i / cs))
+            .min_by_key(|c| {
+                let dx = i32::from(c.x) * 2 + 1 - i32::from(w.w);
+                let dy = i32::from(c.y) * 2 + 1 - i32::from(w.h);
+                dx * dx + dy * dy
+            })
+            .unwrap_or(me.core);
         for (k, n) in want {
             if count(k) < n && energy >= r.spec(k).cost + 5 * r.node_cost {
                 out.push(Command::Spawn {
                     kind: k,
-                    at: me.core,
+                    at: launch,
                 });
                 energy -= r.spec(k).cost;
                 break;
@@ -65,7 +76,6 @@ impl Expander {
         }
 
         // Expansion: the next square ring around the core, clipped to the board.
-        let cs = r.core_size;
         let rad = self.radius;
         let x0 = me.core.x.saturating_sub(rad);
         let y0 = me.core.y.saturating_sub(rad);
@@ -75,11 +85,24 @@ impl Expander {
             return out; // The ring would cover the whole board.
         }
         let pts = rect_ring(cell(x0, y0), x1 - x0, y1 - y0);
-        let missing: Vec<_> = pts
+        let mut missing: Vec<_> = pts
             .iter()
             .copied()
             .filter(|&p| w.node(p).is_none_or(|s| s.owner != self.me))
             .collect();
+        // Build towards the middle of the board first, where territory is
+        // contested. Ties break randomly, so no start position gets a
+        // systematic edge from the order the ring is walked in.
+        for i in (1..missing.len()).rev() {
+            let j = self.rng.below(i as u32 + 1) as usize;
+            missing.swap(i, j);
+        }
+        let to_centre = |p: &sim::Point| {
+            let dx = i32::from(p.x) * 2 - i32::from(w.w);
+            let dy = i32::from(p.y) * 2 - i32::from(w.h);
+            dx * dx + dy * dy
+        };
+        missing.sort_by_key(to_centre);
         if missing.is_empty() {
             let done = pts.iter().all(|&p| {
                 w.node(p)
@@ -137,18 +160,33 @@ fn rect_ring(c: Cell, w: u16, h: u16) -> Vec<sim::Point> {
     v
 }
 
-/// Run a whole AI-only match and return the final world.
+/// Run a whole AI-only match on the default ring starts and return the final world.
 pub fn run_match(
     w: u16,
     h: u16,
     players: u16,
     seed: u64,
     ticks: u32,
-    mut each: impl FnMut(&World),
+    each: impl FnMut(&World),
 ) -> World {
     let rules = sim::Ruleset::default();
     let starts = sim::maps::ring_starts(w, h, players, rules.core_size);
-    let mut world = World::new(rules, w, h, seed, &starts);
+    run_match_on(rules, w, h, &starts, seed, ticks, each)
+}
+
+/// Run a whole AI-only match with one core per entry of `starts` (player `i`
+/// gets `starts[i]`). Stops early when the match is over.
+pub fn run_match_on(
+    rules: sim::Ruleset,
+    w: u16,
+    h: u16,
+    starts: &[Cell],
+    seed: u64,
+    ticks: u32,
+    mut each: impl FnMut(&World),
+) -> World {
+    let players = starts.len() as u16;
+    let mut world = World::new(rules, w, h, seed, starts);
     let mut ais: Vec<Expander> = (0..players).map(|p| Expander::new(p, seed)).collect();
     for _ in 0..ticks {
         let mut cmds = Vec::new();
@@ -159,7 +197,7 @@ pub fn run_match(
         }
         world.step(&cmds);
         each(&world);
-        if world.alive_players().len() <= 1 {
+        if world.result.is_some() {
             break;
         }
     }

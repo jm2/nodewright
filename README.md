@@ -14,6 +14,7 @@ scripted AI (`crates/ai`) and a match runner with an ASCII view
 ```sh
 cargo test                       # rules and determinism tests
 cargo run --release --bin simrun -- --size 12 --players 2 --seed 3
+cargo run --release --bin balance -- --seeds 256 --rotate all   # AI-vs-AI stats, see docs/balance.md
 ```
 
 - Design: [docs/design.md](docs/design.md)

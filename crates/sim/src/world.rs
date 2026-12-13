@@ -81,19 +81,54 @@ pub enum Reject {
     InsideRivalClaim,
     NotOwnCell,
     CantAfford,
+    MatchOver,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    Claimed { player: PlayerId, cell: Cell },
-    Released { player: PlayerId, cell: Cell },
-    NodePowered { at: Point },
-    NodeDark { at: Point },
-    NodeRemoved { at: Point },
-    DroneLost { id: u32 },
-    ShardAppeared { cell: Cell },
-    ShardCollected { player: PlayerId, cell: Cell },
-    Eliminated { player: PlayerId },
+    Claimed {
+        player: PlayerId,
+        cell: Cell,
+    },
+    Released {
+        player: PlayerId,
+        cell: Cell,
+    },
+    NodePowered {
+        at: Point,
+    },
+    NodeDark {
+        at: Point,
+    },
+    NodeRemoved {
+        at: Point,
+    },
+    DroneLost {
+        id: u32,
+    },
+    ShardAppeared {
+        cell: Cell,
+    },
+    ShardCollected {
+        player: PlayerId,
+        cell: Cell,
+    },
+    Eliminated {
+        player: PlayerId,
+    },
+    /// The match is over. `player` is None for a draw (everyone fell at once).
+    MatchOver {
+        player: Option<PlayerId>,
+        by: WinBy,
+    },
+}
+
+/// How a match was won.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinBy {
+    LastStanding,
+    Dominion,
+    Time,
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +144,13 @@ pub struct World {
     pub players: Vec<Player>,
     pub drones: Vec<Drone>,
     next_drone: u32,
+    /// Per-match salt for tie-breaks, so no drone id has the same luck in every match.
+    salt: u64,
     dirty: Vec<bool>,
+    /// Ticks each player has held the dominion share without a break.
+    dominion_for: Vec<u32>,
+    /// Set once the match is over; `step` does nothing after that.
+    pub result: Option<(Option<PlayerId>, WinBy)>,
     pub events: Vec<Event>,
 }
 
@@ -122,6 +163,7 @@ impl World {
             h,
             tick: 0,
             rng: Pcg32::new(seed, 0x5eed),
+            salt: Pcg32::new(seed, 0x7a11).next_u32().into(),
             nodes: vec![None; (usize::from(w) + 1) * (usize::from(h) + 1)],
             cells: vec![None; usize::from(w) * usize::from(h)],
             shards: vec![false; usize::from(w) * usize::from(h)],
@@ -129,6 +171,8 @@ impl World {
             drones: Vec::new(),
             next_drone: 1,
             dirty: vec![false; n],
+            dominion_for: vec![0; n],
+            result: None,
             events: Vec::new(),
             rules,
         };
@@ -366,11 +410,39 @@ impl World {
 
     // ---------- tick ----------
 
-    /// Advance one tick, applying `cmds` first (in order). Returns the rejected commands.
+    /// The order players act in this tick: it starts one player later every
+    /// tick, so no player id wins every simultaneous conflict (two nodes
+    /// placed on the same point, two loops closed in the same tick).
+    pub fn turn_order(&self) -> impl Iterator<Item = PlayerId> + use<> {
+        let n = self.players.len();
+        let first = if n == 0 { 0 } else { self.tick as usize % n };
+        (0..n).map(move |k| ((first + k) % n) as PlayerId)
+    }
+
+    /// Advance one tick, applying `cmds` first: players in this tick's
+    /// [`turn_order`](Self::turn_order), each player's commands in the order
+    /// given. Returns the rejected commands.
     pub fn step(&mut self, cmds: &[(PlayerId, Command)]) -> Vec<(PlayerId, Command, Reject)> {
         self.events.clear();
+        if self.result.is_some() {
+            return cmds
+                .iter()
+                .map(|&(who, c)| (who, c, Reject::MatchOver))
+                .collect();
+        }
+        let n = self.players.len();
+        let rank: Vec<usize> = {
+            let mut r = vec![0; n];
+            for (k, p) in self.turn_order().enumerate() {
+                r[usize::from(p)] = k;
+            }
+            r
+        };
+        let mut order: Vec<usize> = (0..cmds.len()).collect();
+        order.sort_by_key(|&i| rank.get(usize::from(cmds[i].0)).copied().unwrap_or(n)); // stable
         let mut rejected = Vec::new();
-        for &(who, c) in cmds {
+        for i in order {
+            let (who, c) = cmds[i];
             if let Err(r) = self.apply(who, c) {
                 rejected.push((who, c, r));
             }
@@ -385,7 +457,74 @@ impl World {
             self.spawn_shard();
         }
         self.tick += 1;
+        self.update_result();
         rejected
+    }
+
+    /// The winner, once the match is over (None while it runs or on a draw).
+    pub fn winner(&self) -> Option<PlayerId> {
+        self.result.and_then(|r| r.0)
+    }
+
+    fn update_result(&mut self) {
+        let alive = self.alive_players();
+        let over = if alive.len() <= 1 {
+            Some((alive.first().copied(), WinBy::LastStanding))
+        } else {
+            self.dominion_winner(&alive)
+                .map(|p| (Some(p), WinBy::Dominion))
+                .or_else(|| {
+                    let limit = self.rules.time_limit_ms;
+                    (limit > 0 && self.tick >= self.rules.ticks(limit))
+                        .then(|| self.share_leader(&alive))
+                        .flatten()
+                        .map(|p| (Some(p), WinBy::Time))
+                })
+        };
+        if let Some((player, by)) = over {
+            self.result = Some((player, by));
+            self.events.push(Event::MatchOver { player, by });
+        }
+    }
+
+    fn dominion_winner(&mut self, alive: &[PlayerId]) -> Option<PlayerId> {
+        let need = self.rules.dominion_permille;
+        if need == 0 {
+            return None;
+        }
+        let hold = self.rules.ticks(self.rules.dominion_hold_ms).max(1);
+        let mut done = Vec::new();
+        for &p in alive {
+            let i = usize::from(p);
+            if self.share_permille(p) >= need {
+                self.dominion_for[i] += 1;
+                if self.dominion_for[i] >= hold {
+                    done.push(p);
+                }
+            } else {
+                self.dominion_for[i] = 0;
+            }
+        }
+        // Several reaching the hold together: the larger share wins; an exact tie plays on.
+        self.share_leader(&done)
+    }
+
+    /// The player with the strictly largest share, if there is one.
+    fn share_leader(&self, alive: &[PlayerId]) -> Option<PlayerId> {
+        let mut best: Option<(u32, PlayerId)> = None;
+        let mut tie = false;
+        for &p in alive {
+            let s = self.share_permille(p);
+            match best {
+                Some((b, _)) if s == b => tie = true,
+                Some((b, _)) if s < b => {}
+                _ => {
+                    best = Some((s, p));
+                    tie = false;
+                }
+            }
+        }
+        if tie { None } else { best.map(|b| b.1) }
     }
 
     fn update_drones(&mut self) {
@@ -524,7 +663,10 @@ impl World {
         let dist = self.distances(d.pos.cell(), d.owner, flying);
         let (target, goal) = match d.kind {
             DroneKind::Rigger | DroneKind::Sapper => {
-                let mut best: Option<(u32, Point, Cell)> = None;
+                // Among equally near targets, pick by a per-drone hash rather
+                // than board order: board order would favour one direction,
+                // which gives some start positions a systematic edge.
+                let mut best: Option<(u32, u32, Point, Cell)> = None;
                 for (p, s) in self.nodes() {
                     let ok = match d.kind {
                         DroneKind::Rigger => s.owner == d.owner && s.state != NodeState::Powered,
@@ -538,13 +680,13 @@ impl World {
                         continue;
                     }
                     for c in self.cells_around(p) {
-                        let k = (dist[self.cidx(c)], p, c);
+                        let k = (dist[self.cidx(c)], tie_break(self.salt, d.id, p), p, c);
                         if k.0 != u32::MAX && best.is_none_or(|b| k < b) {
                             best = Some(k);
                         }
                     }
                 }
-                let (_, p, c) = best?;
+                let (_, _, p, c) = best?;
                 (Target::Node(p), c)
             }
             DroneKind::Lancer => {
@@ -635,43 +777,58 @@ impl World {
     /// longer enclosed become neutral; rival cells are left alone.
     pub fn update_claims(&mut self) {
         let mut newly: Vec<(usize, PlayerId)> = Vec::new();
-        for who in 0..self.players.len() {
-            if !self.dirty[who] {
-                continue;
-            }
-            self.dirty[who] = false;
-            let who = who as PlayerId;
-            let enclosed = self.enclosed_by(who);
-            for y in 0..self.h {
-                for x in 0..self.w {
-                    let c = cell(x, y);
-                    let i = self.cidx(c);
-                    match (self.cells[i], enclosed[i]) {
-                        (None, true) => {
-                            self.cells[i] = Some(who);
-                            newly.push((i, who));
-                            self.events.push(Event::Claimed {
-                                player: who,
-                                cell: c,
-                            });
-                            if self.shards[i] {
-                                self.shards[i] = false;
-                                self.players[usize::from(who)].shards += 1;
-                                self.events.push(Event::ShardCollected {
+        let order: Vec<PlayerId> = self.turn_order().collect();
+        // A release can leave neutral cells inside another player's walls, so
+        // it marks everyone else for a second pass. That pass can only claim,
+        // never release (nobody's walls changed), so two passes settle it.
+        for _pass in 0..2 {
+            let mut released = false;
+            for &who in &order {
+                if !self.dirty[usize::from(who)] {
+                    continue;
+                }
+                self.dirty[usize::from(who)] = false;
+                let enclosed = self.enclosed_by(who);
+                for y in 0..self.h {
+                    for x in 0..self.w {
+                        let c = cell(x, y);
+                        let i = self.cidx(c);
+                        match (self.cells[i], enclosed[i]) {
+                            (None, true) => {
+                                self.cells[i] = Some(who);
+                                newly.push((i, who));
+                                self.events.push(Event::Claimed {
+                                    player: who,
+                                    cell: c,
+                                });
+                                if self.shards[i] {
+                                    self.shards[i] = false;
+                                    self.players[usize::from(who)].shards += 1;
+                                    self.events.push(Event::ShardCollected {
+                                        player: who,
+                                        cell: c,
+                                    });
+                                }
+                            }
+                            (Some(o), false) if o == who => {
+                                self.cells[i] = None;
+                                released = true;
+                                self.events.push(Event::Released {
                                     player: who,
                                     cell: c,
                                 });
                             }
+                            _ => {}
                         }
-                        (Some(o), false) if o == who => {
-                            self.cells[i] = None;
-                            self.events.push(Event::Released {
-                                player: who,
-                                cell: c,
-                            });
-                        }
-                        _ => {}
                     }
+                }
+            }
+            if !released {
+                break;
+            }
+            for p in &self.players {
+                if p.alive {
+                    self.dirty[usize::from(p.id)] = true;
                 }
             }
         }
@@ -802,6 +959,17 @@ impl World {
     pub fn state_hash(&self) -> u64 {
         let mut h = Fnv64::default();
         h.u64(self.rules.hash());
+        h.u64(self.salt);
+        for &t in &self.dominion_for {
+            h.u32(t);
+        }
+        match self.result {
+            None => h.u8(0),
+            Some((p, by)) => {
+                h.u8(1 + by as u8);
+                h.u16(p.unwrap_or(u16::MAX));
+            }
+        }
         h.u16(self.w);
         h.u16(self.h);
         h.u32(self.tick);
@@ -879,4 +1047,16 @@ pub fn ring(c: Cell, size: u16) -> Vec<Point> {
         v.push(pt(x0, y));
     }
     v
+}
+
+/// A direction-neutral, deterministic tie-break key for drone `id` choosing between points.
+fn tie_break(salt: u64, id: u32, p: Point) -> u32 {
+    let mut x = salt ^ ((u64::from(id) << 32) | (u64::from(p.x) << 16) | u64::from(p.y));
+    // splitmix64 finaliser
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    x as u32
 }

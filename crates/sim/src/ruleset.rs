@@ -71,6 +71,13 @@ pub struct Ruleset {
     pub shard_every_ms: u32,
     /// How often lancers re-plan their chase, in ms.
     pub lancer_replan_ms: u32,
+    /// Dominion mode: holding at least this share of the board (permille)
+    /// for `dominion_hold_ms` wins (0 = off).
+    pub dominion_permille: u32,
+    pub dominion_hold_ms: u32,
+    /// Timed mode: when this much time has passed, the largest share wins.
+    /// A tie at the bell plays on until it breaks (0 = no limit).
+    pub time_limit_ms: u32,
     pub drones: [DroneSpec; 3],
 }
 
@@ -98,6 +105,9 @@ impl Default for Ruleset {
             shards_at_start: 6,
             shard_every_ms: 30_000,
             lancer_replan_ms: 500,
+            dominion_permille: 0,
+            dominion_hold_ms: 30_000,
+            time_limit_ms: 0,
             drones: [
                 DroneSpec {
                     cost: 25_000,
@@ -185,6 +195,9 @@ impl Ruleset {
             self.shards_at_start,
             self.shard_every_ms,
             self.lancer_replan_ms,
+            self.dominion_permille,
+            self.dominion_hold_ms,
+            self.time_limit_ms,
         ] {
             h.u32(v);
         }

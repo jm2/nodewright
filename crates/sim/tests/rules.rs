@@ -397,3 +397,102 @@ fn same_match_length_in_seconds_at_20_and_60_hz() {
         assert_eq!(w.players[0].energy - e0, expect, "hz {hz}");
     }
 }
+
+#[test]
+fn released_cells_inside_a_rival_loop_are_claimed_at_once() {
+    let mut w = world();
+    // Player 1's cell (6,6) sits inside player 0's 3x3 loop.
+    power_all(&mut w, 1, &[(6, 6), (7, 6), (6, 7), (7, 7)]);
+    for p in ring(cell(5, 5), 3) {
+        w.force_node(p, 0, NodeState::Powered);
+    }
+    w.update_claims();
+    assert_eq!(w.owner(cell(6, 6)), Some(1));
+    // Knock out one of player 1's nodes: its cell is released and, being
+    // inside player 0's walls, becomes player 0's in the same tick.
+    w.force_node(pt(6, 6), 1, NodeState::Dark);
+    w.step(&[]);
+    assert_eq!(w.owner(cell(6, 6)), Some(0));
+}
+
+#[test]
+fn simultaneous_placements_alternate_between_players() {
+    // Both players can reach point (6,4); whoever acts first this tick gets it.
+    let contest = |skip: u32| {
+        let mut w = world();
+        w.force_node(pt(5, 4), 0, NodeState::Powered);
+        w.force_node(pt(7, 4), 1, NodeState::Powered);
+        for _ in 0..skip {
+            w.step(&[]);
+        }
+        let at = pt(6, 4);
+        // The order of the command list doesn't matter, only the tick.
+        let rejected = w.step(&[
+            (1, Command::PlaceNode { at }),
+            (0, Command::PlaceNode { at }),
+        ]);
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].2, Reject::Occupied);
+        w.node(at).unwrap().owner
+    };
+    assert_eq!(contest(0), 0);
+    assert_eq!(contest(1), 1);
+    assert_eq!(contest(2), 0);
+}
+
+/// Player 0 also claims the 3x3 block at (5,5): 13 cells (90‰) against player 1's 4 (27‰).
+fn lopsided(rules: Ruleset) -> World {
+    let mut w = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    for p in ring(cell(5, 5), 3) {
+        w.force_node(p, 0, NodeState::Powered);
+    }
+    w.update_claims();
+    assert_eq!((w.share_permille(0), w.share_permille(1)), (90, 27));
+    w
+}
+
+#[test]
+fn dominion_needs_the_share_held_for_the_whole_time() {
+    let rules = Ruleset {
+        dominion_permille: 50,
+        dominion_hold_ms: 1000,
+        ..Ruleset::default()
+    };
+    let mut w = lopsided(rules);
+    for _ in 0..59 {
+        w.step(&[]);
+    }
+    assert_eq!(w.result, None);
+    w.step(&[]);
+    assert_eq!(w.result, Some((Some(0), sim::WinBy::Dominion)));
+}
+
+#[test]
+fn time_limit_goes_to_the_largest_share_and_a_tie_plays_on() {
+    let rules = Ruleset {
+        time_limit_ms: 2000,
+        ..Ruleset::default()
+    };
+    let mut w = lopsided(rules.clone());
+    run_secs(&mut w, 2);
+    assert_eq!(w.result, Some((Some(0), sim::WinBy::Time)));
+
+    let mut tied = World::new(rules, 12, 12, 7, &[cell(1, 1), cell(9, 9)]);
+    run_secs(&mut tied, 3);
+    assert_eq!(tied.result, None);
+}
+
+#[test]
+fn a_finished_match_rejects_commands_and_stands_still() {
+    let rules = Ruleset {
+        time_limit_ms: 1000,
+        ..Ruleset::default()
+    };
+    let mut w = lopsided(rules);
+    run_secs(&mut w, 1);
+    assert!(w.result.is_some());
+    let (tick, hash) = (w.tick, w.state_hash());
+    let rejected = w.step(&[(1, Command::PlaceNode { at: pt(8, 9) })]);
+    assert_eq!(rejected[0].2, Reject::MatchOver);
+    assert_eq!((w.tick, w.state_hash()), (tick, hash));
+}

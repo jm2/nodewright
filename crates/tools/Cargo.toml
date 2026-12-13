@@ -1,6 +1,6 @@
 [package]
 name = "tools"
-description = "Developer tools: headless match runner with ASCII view"
+description = "Developer tools: headless match runner with ASCII view, and the balance runner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,10 @@ publish.workspace = true
 [[bin]]
 name = "simrun"
 path = "src/simrun.rs"
+
+[[bin]]
+name = "balance"
+path = "src/balance.rs"
 
 [dependencies]
 sim = { path = "../sim" }
