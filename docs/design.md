@@ -159,6 +159,17 @@ Goal: always know who owns what and what will happen if you click.
     spending);
   - all hit targets at least about 9 mm.
 
+  Built so far (2026-12-14, `client/src/touch.rs`): a tap does what a click
+  does (place a node, launch a drone, give an order, press a button); a
+  long press gives a drone order anywhere, as Shift-click does; one finger
+  drags a node chain with the node tool and pans with any other; two
+  fingers pan, pinch and twist. Gestures that start on the HUD stay with the
+  HUD. Not built: steering single drones, the confirm button for node paths
+  (a chain is placed as you drag, as with the mouse), and checking hit
+  target sizes on a real phone. The interface shrinks to fit screens
+  smaller than 1280×720 logical pixels (1024×600 on touch screens, so it
+  comes out larger there) and keeps clear of the system bars.
+
 ### Camera controls (owner requirement)
 
 **Zoom sets the angle.** One zoom axis drives both distance and pitch along a

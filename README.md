@@ -43,6 +43,11 @@ down to a map as you pull out), Q/E or the horizontal wheel rotates, WASD or
 middle-drag pans, Tab toggles the overview. A gamepad's right stick zooms and
 rotates, the left stick moves, A acts, the triggers change tools.
 
+On a touch screen: tap to act (as a click), long-press to give an order
+anywhere, drag one finger to pan (or to lay a node chain with the node tool),
+and use two fingers to pan, pinch-zoom and twist. Android's Back button works
+as Esc.
+
 For checking visuals without a display, the client renders one frame
 offscreen and exits:
 
@@ -68,7 +73,8 @@ cargo test -p net --test discovery -- --ignored                   # mDNS check (
 
 Building needs cmake and a C compiler (for the networking's TLS library),
 and on Linux the sound and gamepad headers. Platform notes, the Windows
-cross-build and release archives: [docs/building.md](docs/building.md).
+cross-build, the Android app and release archives:
+[docs/building.md](docs/building.md).
 
 - Design: [docs/design.md](docs/design.md)
 - Decisions: [docs/decisions/](docs/decisions/README.md)

@@ -4,6 +4,8 @@
 #   nodewright.ico   Windows (16-256 px), embedded in the .exe
 #   nodewright.icns  macOS (16-1024 px), for Nodewright.app
 #   nodewright.png   256 px, for Linux desktops
+#   packaging/android/res/mipmap-*   Android launcher icons (the adaptive
+#                    icon's foreground comes from nodewright-foreground.svg)
 # The 16-32 px sizes come from nodewright-small.svg, which drops the detail
 # that turns to mush at that size. Needs ImageMagick with SVG support.
 set -euo pipefail
@@ -14,8 +16,10 @@ trap 'rm -rf "$work"' EXIT
 render() { # SIZE -> $work/SIZE.png
     local src=nodewright.svg
     [ "$1" -le 32 ] && src=nodewright-small.svg
-    magick -background none -density 384 "$src" -resize "$1x$1" "PNG32:$work/$1.png"
+    magick -background none -density 384 "$src" -resize "$1x$1" $png "PNG32:$work/$1.png"
 }
+# No metadata, so re-rendering unchanged sources gives the same bytes.
+png="-strip -define png:exclude-chunks=date,time"
 for s in 16 24 32 48 64 128 256 512 1024; do render "$s"; done
 
 magick "$work"/{16,24,32,48,64,128,256}.png nodewright.ico
@@ -33,4 +37,12 @@ for kind, size in entries:
     body += kind.encode() + struct.pack(">I", len(png) + 8) + png
 open(out, "wb").write(b"icns" + struct.pack(">I", len(body) + 8) + body)
 PY
+res=../../packaging/android/res
+for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+    mkdir -p "$res/mipmap-${d%%:*}"
+    magick -background none -density 384 nodewright.svg -resize "${d#*:}x${d#*:}" $png "PNG32:$res/mipmap-${d%%:*}/ic_launcher.png"
+done
+# Adaptive icons are 108 dp; xxxhdpi is 4 px per dp, and Android scales down.
+magick -background none -density 384 nodewright-foreground.svg -resize 432x432 $png "PNG32:$res/mipmap-xxxhdpi/ic_launcher_foreground.png"
+
 ls -l nodewright.ico nodewright.icns nodewright.png

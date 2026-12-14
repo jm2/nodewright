@@ -10,6 +10,7 @@ use sim::{Command, DroneKind, Reject, World};
 use crate::camera::{MainCamera, Rig, VirtualCursor, cursor_on_board};
 use crate::palette;
 use crate::session::{Session, Status};
+use crate::touch::Gestures;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tool {
@@ -119,6 +120,7 @@ pub fn pick_and_act(
     ui: Query<&bevy::picking::hover::Hovered>,
     time: Res<Time>,
     virtual_cursor: Option<Res<VirtualCursor>>,
+    touch: Res<Gestures>,
 ) {
     // Tool selection.
     for (code, i) in [
@@ -162,9 +164,18 @@ pub fn pick_and_act(
         ptr.pad = false;
     }
 
-    // What's under the pointer (or the screen centre, for a gamepad).
+    // What's under the pointer (a finger, or the screen centre for a
+    // gamepad).
+    if touch.pointing() {
+        ptr.pad = false;
+    }
     ptr.at = if ptr.pad {
         Some(rig.focus)
+    } else if touch.pointing() {
+        camera
+            .single()
+            .ok()
+            .and_then(|(c, t)| cursor_on_board(None, touch.at(), c, t))
     } else {
         let fallback = virtual_cursor.and_then(|v| v.0);
         camera
@@ -189,8 +200,11 @@ pub fn pick_and_act(
                 .then_some((x as u16, y as u16))
         }
     });
-    // Orders: away from your own territory, or anywhere with Shift.
-    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    // Orders: away from your own territory, or anywhere with Shift (or a
+    // long press).
+    let shift = keys.pressed(KeyCode::ShiftLeft)
+        || keys.pressed(KeyCode::ShiftRight)
+        || touch.long_press.is_some();
     let current = |k: DroneKind| {
         m.players
             .get(usize::from(me))
@@ -219,13 +233,18 @@ pub fn pick_and_act(
         _ => None,
     };
 
-    // Acting. Clicks on the HUD don't reach the board.
-    let over_ui = ui.iter().any(|h| h.get());
+    // Acting. Clicks on the HUD don't reach the board (touches on it never
+    // become taps).
+    let over_ui = !touch.pointing() && ui.iter().any(|h| h.get());
     if s.status != Status::Playing || over_ui {
         return;
     }
     let now = time.elapsed_secs_f64();
-    let click = buttons.just_pressed(MouseButton::Left) || pad_act;
+    let click = buttons.just_pressed(MouseButton::Left)
+        || pad_act
+        || touch.tap.is_some()
+        || touch.long_press.is_some();
+    let held = buttons.pressed(MouseButton::Left) || touch.held;
     let order = match (ptr.order, ptr.tool) {
         (Some(o), _) if click => Some(o),
         (_, Tool::Drone(k)) if clear && current(k).is_some() => Some((k, None)),
@@ -240,9 +259,8 @@ pub fn pick_and_act(
         return;
     }
     // Holding the button with the node tool draws a chain of nodes.
-    let drag =
-        ptr.tool == Tool::Node && buttons.pressed(MouseButton::Left) && ptr.dragged != ptr.target;
-    if !buttons.pressed(MouseButton::Left) {
+    let drag = ptr.tool == Tool::Node && held && ptr.dragged != ptr.target;
+    if !held {
         ptr.dragged = None;
     }
     if let (Some(t), true) = (ptr.target, click || drag) {

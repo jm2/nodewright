@@ -13,6 +13,8 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseSc
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
+use crate::touch::Gestures;
+
 /// The camera's state. `focus` is on the board plane, in cell units.
 #[derive(Resource, Clone, Debug)]
 pub struct Rig {
@@ -165,14 +167,16 @@ pub fn control(
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     virtual_cursor: Option<Res<VirtualCursor>>,
+    touch: Res<Gestures>,
 ) {
     let dt = time.delta_secs();
     let window = window.single().ok();
     let fallback = virtual_cursor.and_then(|v| v.0);
-    let under_cursor = camera
-        .single()
-        .ok()
-        .and_then(|(c, t)| cursor_on_board(window, fallback, c, t));
+    // Zoom about the cursor, or between two fingers.
+    let under_cursor = camera.single().ok().and_then(|(c, t)| match touch.centre {
+        Some(p) => cursor_on_board(None, Some(p), c, t),
+        None => cursor_on_board(window, fallback, c, t),
+    });
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let d = rig.distance(rig.zoom);
     // World units per screen pixel at the focus, roughly.
@@ -201,6 +205,10 @@ pub fn control(
     for g in twist.read() {
         rig.target_yaw -= g.0;
     }
+    // Touch: the board follows the fingers.
+    rig.target_focus += (right * -touch.pan.x + fwd * touch.pan.y) * px;
+    zoom_steps -= touch.zoom.ln() * 8.0;
+    rig.target_yaw += touch.twist;
 
     // Keyboard.
     let k = |c: KeyCode| keys.pressed(c);

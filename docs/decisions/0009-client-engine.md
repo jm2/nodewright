@@ -74,4 +74,5 @@ we switch.
   driver runs the windowed client at 13–20 fps, enough to drive it with
   xdotool. Without a window manager the window never gets focus, so give it
   focus explicitly (`xdotool windowfocus`) or keyboard input is dropped.
-- Touch input and an iOS build are still to come.
+- Touch input works (2026-12-14), tried on the Android emulator; see
+  design.md §6 and docs/building.md. An iOS build is still to come.

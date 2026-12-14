@@ -13,6 +13,7 @@ use crate::input::{Pointer, Tool};
 use crate::menu::{Menu, Page, Screen};
 use crate::palette;
 use crate::session::{Session, Status, clock_text};
+use crate::touch::Gestures;
 
 #[derive(Resource)]
 pub struct UiCamera(pub Entity);
@@ -68,9 +69,13 @@ fn panel() -> (BackgroundColor, BorderColor) {
 pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
     let root = commands
         .spawn((
+            // Inset to the screen's safe area by `fit_ui` (lib.rs).
             Node {
-                width: percent(100),
-                height: percent(100),
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                right: px(0),
+                bottom: px(0),
                 ..default()
             },
             UiTargetCamera(cam.0),
@@ -297,12 +302,13 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
         ))
         .id();
 
-    // Frame rate and key hints, bottom-left.
+    // Frame rate and control hints, under the resource strip (clear of the
+    // tool tray however narrow the screen).
     let hints = commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            left: px(14),
-            bottom: px(12),
+            left: px(16),
+            top: px(58),
             flex_direction: FlexDirection::Column,
             ..default()
         })
@@ -648,12 +654,15 @@ pub fn update(
 // Short lines, so they clear the tool tray on a 1280-wide window.
 const CAMERA_HELP: &str = "Wheel zoom   Q/E rotate   WASD pan\nTab overview   Home reset";
 const ORDER_HELP: &str = "Click your territory: launch one\nClick elsewhere or Shift-click: send them\nX: cancel the order";
+const TOUCH_CAMERA_HELP: &str = "Drag to move   Pinch to zoom\nTwist two fingers to turn";
+const TOUCH_ORDER_HELP: &str = "Tap your territory: launch one\nTap elsewhere or long-press: send them\nTap the order again to cancel it";
 
 /// Standing orders in the HUD: a dot on each drone button with an order,
 /// and the controls hint while a drone tool is held.
 pub fn show_orders(
     s: Res<Session>,
     ptr: Res<Pointer>,
+    touch: Res<Gestures>,
     mut dots: Query<(&mut BackgroundColor, &OrderDot)>,
     mut help: Query<&mut Text, With<HelpLine>>,
 ) {
@@ -676,10 +685,11 @@ pub fn show_orders(
             bg.0 = want;
         }
     }
-    let line = if matches!(ptr.tool, Tool::Drone(_)) {
-        ORDER_HELP
-    } else {
-        CAMERA_HELP
+    let line = match (matches!(ptr.tool, Tool::Drone(_)), touch.seen) {
+        (true, false) => ORDER_HELP,
+        (false, false) => CAMERA_HELP,
+        (true, true) => TOUCH_ORDER_HELP,
+        (false, true) => TOUCH_CAMERA_HELP,
     };
     for mut t in &mut help {
         if t.0 != line {

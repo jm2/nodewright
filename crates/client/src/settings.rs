@@ -148,6 +148,8 @@ fn path() -> Option<PathBuf> {
     };
     let dir = if let Some(d) = env("NODEWRIGHT_CONFIG") {
         d
+    } else if cfg!(target_os = "android") {
+        android_data()?
     } else if cfg!(windows) {
         env("APPDATA")?.join("Nodewright")
     } else if cfg!(target_os = "macos") {
@@ -158,6 +160,17 @@ fn path() -> Option<PathBuf> {
             .join("nodewright")
     };
     Some(dir.join("settings.txt"))
+}
+
+/// The app's private folder on Android.
+#[cfg(target_os = "android")]
+fn android_data() -> Option<PathBuf> {
+    bevy::android::ANDROID_APP.get()?.internal_data_path()
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_data() -> Option<PathBuf> {
+    None
 }
 
 impl Settings {

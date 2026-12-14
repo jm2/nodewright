@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Nodewright, the game client: everything but the command line, which is
+//! in main.rs (desktop). The Android build starts it from crates/android.
+
+mod camera;
+mod hud;
+mod input;
+mod menu;
+mod palette;
+mod playback;
+mod scene;
+mod session;
+mod settings;
+mod touch;
+
+use std::path::PathBuf;
+
+use bevy::app::ScheduleRunnerPlugin;
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::RenderTarget;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::diagnostic::DiagnosticsStore;
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+use bevy::input::InputSystems;
+use bevy::input::keyboard::Key;
+use bevy::post_process::bloom::Bloom;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::window::{ExitCondition, PresentMode, WindowResolution};
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
+use bevy::winit::WinitPlugin;
+
+use menu::{Menu, Page, Screen};
+use session::{Mode, Options, Session};
+use settings::Settings;
+
+/// Command-line usage (desktop).
+pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
+                  [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
+                  [--mode last|dominion|timed|endless] [--level easy|normal|hard]
+                  [--no-vsync] [--no-shadows] [--no-bloom] [--autoplay]
+                  [--screenshot PATH --after SECS [--res WxH] [--view X,Y,ZOOM,YAW]
+                   [--cursor PX,PY] [--tool 0-4] [--menu [--page NAME]]]
+With no game options it opens the main menu.";
+
+/// How to start: the menu, or straight into a match, and the options for it.
+pub struct Launch {
+    opts: Options,
+    /// Start in a match rather than the menu.
+    direct: bool,
+    page: Option<Page>,
+    settings: Settings,
+    shot: Option<Shot>,
+    view: Option<(Vec2, f32, f32)>,
+    cursor: Option<Vec2>,
+    tool: usize,
+}
+
+/// Render offscreen, save one frame after `after` seconds of play, exit.
+#[derive(Resource, Clone)]
+struct Shot {
+    path: PathBuf,
+    after: f64,
+    res: (u32, u32),
+    image: Option<Handle<Image>>,
+    started: Option<f64>,
+    taken: bool,
+}
+
+impl Launch {
+    /// Start at the main menu with the saved settings.
+    pub fn menu() -> Launch {
+        Launch::from_args(std::iter::empty()).expect("no arguments always parse")
+    }
+
+    /// From command-line arguments (without the program name).
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
+        parse(args.into_iter())
+    }
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
+    let mut ais = 1usize;
+    let mut humans = 2usize;
+    let mut port = net::DEFAULT_PORT;
+    let mut mode = None;
+    let mut settings = Settings::load();
+    let mut name = settings.name.clone();
+    let mut size = 24u16;
+    let mut seed = 0u64;
+    let mut win = sim::WinRules::default();
+    let mut level = settings.level;
+    let mut autoplay = false;
+    let mut direct = false;
+    let mut force_menu = false;
+    let mut page = None;
+    let mut shot_path = None;
+    let mut after = 20.0;
+    let mut res = (1600, 900);
+    let mut view = None;
+    let mut cursor = None;
+    let mut tool = 0;
+    let mut host = false;
+    let mut join: Option<std::net::SocketAddr> = None;
+    let mut fp = None;
+    let mut seed_given = false;
+    fn num<T: std::str::FromStr>(v: Option<String>, flag: &str) -> Result<T, String> {
+        v.and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("{flag} needs a number"))
+    }
+    while let Some(a) = args.next() {
+        if matches!(
+            a.as_str(),
+            "--ai" | "--humans" | "--host" | "--join" | "--find" | "--autoplay" | "--screenshot"
+        ) {
+            direct = true;
+        }
+        match a.as_str() {
+            "--ai" => ais = num(args.next(), "--ai")?,
+            "--humans" => humans = num(args.next(), "--humans")?,
+            "--level" => {
+                let v = args.next().unwrap_or_default();
+                level = ai::Level::ALL
+                    .into_iter()
+                    .find(|l| l.name().eq_ignore_ascii_case(&v))
+                    .ok_or("--level needs easy, normal or hard")?;
+            }
+            "--mode" => {
+                win = match args.next().as_deref() {
+                    Some("last") => sim::WinRules::LAST_STANDING,
+                    Some("dominion") => sim::WinRules::DOMINION,
+                    Some("timed") => sim::WinRules::TIMED,
+                    Some("endless") => sim::WinRules::ENDLESS,
+                    _ => return Err("--mode needs last, dominion, timed or endless".into()),
+                }
+            }
+            "--menu" => force_menu = true,
+            "--page" => {
+                let v = args.next().ok_or("--page needs a name")?;
+                let p = Page::parse(&v).ok_or_else(|| format!("--page: no page {v}"))?;
+                // The match menus show over a match; the rest over the backdrop.
+                force_menu |= !matches!(p, Page::Paused | Page::Result);
+                page = Some(p);
+            }
+            "--port" => port = num(args.next(), "--port")?,
+            "--size" => size = num(args.next(), "--size")?,
+            "--seed" => {
+                seed = num(args.next(), "--seed")?;
+                seed_given = true;
+            }
+            "--name" => name = args.next().ok_or("--name needs a name")?,
+            "--host" => host = true,
+            "--join" => {
+                let a = args.next().ok_or("--join needs an address")?;
+                let a = if a.contains(':') {
+                    a
+                } else {
+                    format!("{a}:{}", net::DEFAULT_PORT)
+                };
+                join = Some(a.parse().map_err(|e| format!("--join: {e}"))?);
+            }
+            "--fp" => {
+                fp = Some(
+                    net::Fingerprint::from_hex(&args.next().ok_or("--fp needs a fingerprint")?)
+                        .ok_or("--fp: not a fingerprint")?,
+                )
+            }
+            "--find" => mode = Some(Mode::Discover),
+            "--no-vsync" => settings.vsync = false,
+            "--no-shadows" => settings.shadows = false,
+            "--no-bloom" => settings.bloom = false,
+            "--autoplay" => autoplay = true,
+            "--screenshot" => {
+                shot_path = Some(PathBuf::from(
+                    args.next().ok_or("--screenshot needs a path")?,
+                ))
+            }
+            "--after" => after = num(args.next(), "--after")?,
+            "--res" => {
+                let v = args.next().ok_or("--res needs WxH")?;
+                let (w, h) = v.split_once('x').ok_or("--res needs WxH")?;
+                res = (
+                    w.parse().map_err(|_| "--res: bad width")?,
+                    h.parse().map_err(|_| "--res: bad height")?,
+                );
+            }
+            "--view" => {
+                let v = args.next().ok_or("--view needs X,Y,ZOOM,YAW")?;
+                let f: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+                let [x, y, z, yaw] = f[..] else {
+                    return Err("--view needs X,Y,ZOOM,YAW".into());
+                };
+                view = Some((Vec2::new(x, y), z, yaw.to_radians()));
+            }
+            "--cursor" => {
+                let v = args.next().ok_or("--cursor needs PX,PY")?;
+                let (x, y) = v.split_once(',').ok_or("--cursor needs PX,PY")?;
+                cursor = Some(Vec2::new(
+                    x.parse().map_err(|_| "--cursor: bad x")?,
+                    y.parse().map_err(|_| "--cursor: bad y")?,
+                ));
+            }
+            "--tool" => tool = num::<usize>(args.next(), "--tool")?.min(4),
+            "-h" | "--help" => return Err(USAGE.into()),
+            other => return Err(format!("unknown option {other}\n{USAGE}")),
+        }
+    }
+    if !seed_given {
+        seed = session::time_seed();
+    }
+    if force_menu {
+        direct = false;
+    }
+    let mode = match (mode, join, host) {
+        (Some(m), _, _) => m,
+        (None, Some(addr), _) => Mode::Join { addr, pin: fp },
+        (None, None, true) => Mode::Host { humans, ais, port },
+        (None, None, false) => Mode::Solo { ais: ais.max(1) },
+    };
+    let shot = shot_path.map(|path| Shot {
+        path,
+        after,
+        res,
+        image: None,
+        started: None,
+        taken: false,
+    });
+    let opts = if direct {
+        Options {
+            mode,
+            name,
+            size: size.clamp(8, 512),
+            seed,
+            snapshot_hz: 30,
+            autoplay: autoplay || shot.is_some(),
+            win,
+            level,
+        }
+    } else {
+        Options::backdrop(seed)
+    };
+    Ok(Launch {
+        opts,
+        direct,
+        page,
+        settings,
+        shot,
+        view,
+        cursor,
+        tool,
+    })
+}
+
+/// Run the game until it quits.
+pub fn run(cli: Launch) {
+    let mut app = App::new();
+    let window = if cli.shot.is_some() {
+        WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        }
+    } else {
+        WindowPlugin {
+            primary_window: Some(Window {
+                title: "Nodewright".into(),
+                resolution: WindowResolution::new(1600, 900),
+                present_mode: present_mode(&cli.settings),
+                mode: window_mode(&cli.settings),
+                ..default()
+            }),
+            ..default()
+        }
+    };
+    if cli.shot.is_some() {
+        // Offscreen: no display server needed, and the loop runs flat out so
+        // the printed frame rate measures the renderer, not a window cap.
+        app.add_plugins((
+            DefaultPlugins.set(window).disable::<WinitPlugin>(),
+            ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO),
+        ));
+    } else if cfg!(target_os = "android") {
+        // No gamepad support there yet (gilrs only logs an error).
+        app.add_plugins(
+            DefaultPlugins
+                .set(window)
+                .disable::<bevy::gilrs::GilrsPlugin>(),
+        );
+    } else {
+        app.add_plugins(DefaultPlugins.set(window));
+    }
+    let (screen, menu) = if cli.direct {
+        let mut m = Menu::new(cli.page);
+        m.last_game = Some(cli.opts.clone());
+        (Screen::Game, m)
+    } else {
+        (
+            Screen::Menu,
+            Menu::new(Some(cli.page.unwrap_or(Page::Main))),
+        )
+    };
+    app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .insert_resource(ClearColor(palette::BG))
+        .insert_resource(cli.settings)
+        .insert_resource(screen)
+        .insert_resource(menu)
+        .init_resource::<menu::Switch>()
+        .insert_resource(Session::start(cli.opts.clone()))
+        .insert_resource(camera::Rig::new(Vec2::splat(f32::from(cli.opts.size))))
+        .insert_resource(scene::StartView(cli.view))
+        .init_resource::<scene::SceneState>()
+        .insert_resource(input::Pointer::with_tool(input::Tool::TRAY[cli.tool].0))
+        .insert_resource(camera::VirtualCursor(cli.cursor))
+        .init_resource::<input::Preview>()
+        .init_resource::<touch::Gestures>()
+        .add_systems(PreUpdate, back_is_escape.after(InputSystems))
+        .add_systems(
+            Startup,
+            (
+                spawn_camera,
+                scene::setup_kit,
+                input::setup_ghost,
+                hud::setup.after(spawn_camera),
+                menu::setup.after(hud::setup),
+            ),
+        )
+        .add_systems(
+            Update,
+            (
+                menu::switch_session,
+                session::pump,
+                menu::watch,
+                scene::build_board,
+                scene::sync_structure,
+                input::refresh_preview,
+                menu::navigate,
+                menu::act,
+                touch::read,
+                camera::control.run_if(menu::playing),
+                camera::apply,
+                input::pick_and_act.run_if(menu::playing),
+                input::show_ghost,
+                scene::sync_drones,
+                scene::sync_orders,
+                scene::animate,
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                hud::show,
+                hud::update.run_if(menu::in_game),
+                hud::show_orders.run_if(menu::in_game),
+                hud::recolour_swatches,
+                menu::build,
+                menu::refresh,
+                apply_settings,
+                fit_ui,
+                soft_keyboard,
+            )
+                .chain()
+                .after(scene::animate),
+        );
+    if let Some(shot) = cli.shot {
+        app.insert_resource(shot)
+            .add_systems(Update, take_screenshot.after(hud::update));
+    }
+    app.run();
+}
+
+/// The interface is laid out for at least this much room (logical px).
+/// Touch screens get a little less, so it's shown bigger: fingers need
+/// bigger targets than a mouse.
+const UI_ROOM: Vec2 = if cfg!(target_os = "android") {
+    Vec2::new(1024.0, 600.0)
+} else {
+    Vec2::new(1280.0, 720.0)
+};
+
+type UiRoots = Or<(With<hud::HudRoot>, With<menu::MenuRoot>)>;
+
+/// Keeps the interface inside the part of the screen the system's bars
+/// don't cover, and shrinks it to fit smaller windows and screens (phones).
+fn fit_ui(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut scale: ResMut<UiScale>,
+    mut roots: Query<&mut Node, UiRoots>,
+) {
+    let Ok(w) = windows.single() else {
+        return;
+    };
+    // Insets in physical pixels: left, top, right, bottom.
+    let inset = safe_insets(w).unwrap_or([0.0; 4]);
+    let sf = w.scale_factor();
+    let room = Vec2::new(
+        w.width() - (inset[0] + inset[2]) / sf,
+        w.height() - (inset[1] + inset[3]) / sf,
+    );
+    let fit = (room.x / UI_ROOM.x).min(room.y / UI_ROOM.y).clamp(0.4, 1.0);
+    if (scale.0 - fit).abs() > 0.01 {
+        scale.0 = fit;
+    }
+    // UI lengths are logical pixels before the UI scale.
+    let val = |p: f32| Val::Px((p / (sf * scale.0)).round());
+    let want = inset.map(val);
+    for mut n in &mut roots {
+        if [n.left, n.top, n.right, n.bottom] != want {
+            [n.left, n.top, n.right, n.bottom] = want;
+        }
+    }
+}
+
+/// How far the system's bars reach into the window on each side (physical
+/// px: left, top, right, bottom). Only Android tells us.
+#[cfg(target_os = "android")]
+fn safe_insets(w: &Window) -> Option<[f32; 4]> {
+    let r = bevy::android::ANDROID_APP.get()?.content_rect();
+    let (pw, ph) = (w.physical_width() as i32, w.physical_height() as i32);
+    if r.right <= r.left || r.bottom <= r.top {
+        return None;
+    }
+    let side = |v: i32| v.max(0) as f32;
+    Some([
+        side(r.left),
+        side(r.top),
+        side(pw - r.right),
+        side(ph - r.bottom),
+    ])
+}
+
+#[cfg(not(target_os = "android"))]
+fn safe_insets(_: &Window) -> Option<[f32; 4]> {
+    None
+}
+
+/// Android's Back button does what Esc does.
+fn back_is_escape(logical: Res<ButtonInput<Key>>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    if logical.just_pressed(Key::BrowserBack) {
+        keys.press(KeyCode::Escape);
+    }
+    if logical.just_released(Key::BrowserBack) {
+        keys.release(KeyCode::Escape);
+    }
+}
+
+/// On Android, the on-screen keyboard shows while a text field is edited.
+/// (Desktops type into fields without it.)
+fn soft_keyboard(menu: Res<menu::Menu>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    if !cfg!(target_os = "android") || !menu.is_changed() {
+        return;
+    }
+    for mut w in &mut windows {
+        if w.ime_enabled != menu.editing() {
+            w.ime_enabled = menu.editing();
+        }
+    }
+}
+
+fn present_mode(s: &Settings) -> PresentMode {
+    if s.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    }
+}
+
+fn window_mode(s: &Settings) -> WindowMode {
+    if s.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    }
+}
+
+/// Settings changed in the menu take effect at once.
+fn apply_settings(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    mut lights: Query<&mut DirectionalLight, With<scene::KeyLight>>,
+    cams: Query<(Entity, Has<Bloom>), With<camera::MainCamera>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+    for mut l in &mut lights {
+        if l.shadow_maps_enabled != settings.shadows {
+            l.shadow_maps_enabled = settings.shadows;
+        }
+    }
+    for (e, has) in &cams {
+        if settings.bloom && !has {
+            commands.entity(e).insert(scene::bloom());
+        } else if !settings.bloom && has {
+            commands.entity(e).remove::<Bloom>();
+        }
+    }
+    for mut w in &mut windows {
+        let (p, m) = (present_mode(&settings), window_mode(&settings));
+        if w.present_mode != p {
+            w.present_mode = p;
+        }
+        if w.mode != m {
+            w.mode = m;
+        }
+    }
+}
+
+fn spawn_camera(
+    mut commands: Commands,
+    rig: Res<camera::Rig>,
+    settings: Res<Settings>,
+    shot: Option<ResMut<Shot>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let mut cam = commands.spawn((
+        Camera3d::default(),
+        Camera {
+            clear_color: ClearColorConfig::Custom(palette::BG),
+            ..default()
+        },
+        camera::projection(),
+        Tonemapping::TonyMcMapface,
+        scene::bloom(),
+        rig.transform(),
+        camera::MainCamera,
+    ));
+    if let Some(mut shot) = shot {
+        let (w, h) = shot.res;
+        let mut img = Image::new_fill(
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_SRC
+            | TextureUsages::COPY_DST
+            | TextureUsages::RENDER_ATTACHMENT;
+        let handle = images.add(img);
+        cam.insert(RenderTarget::Image(handle.clone().into()));
+        shot.image = Some(handle);
+    }
+    if !settings.bloom {
+        cam.remove::<Bloom>();
+    }
+    let id = cam.id();
+    commands.insert_resource(hud::UiCamera(id));
+}
+
+fn take_screenshot(
+    mut commands: Commands,
+    mut shot: ResMut<Shot>,
+    s: Res<Session>,
+    time: Res<Time>,
+    diags: Res<DiagnosticsStore>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let now = time.elapsed_secs_f64();
+    if let session::Status::Closed(why) = &s.status {
+        eprintln!("closed: {why}");
+        exit.write(AppExit::error());
+        return;
+    }
+    // NW_TRACE=1 prints the session state once a second (debugging aid).
+    if std::env::var_os("NW_TRACE").is_some() && (now.fract() < time.delta_secs_f64()) {
+        let fps = diags
+            .get(&FrameTimeDiagnosticsPlugin::FPS)
+            .and_then(|d| d.smoothed())
+            .unwrap_or(0.0);
+        let m = s.mirror.as_ref();
+        eprintln!(
+            "t={now:.1} {:?} tick={:?} players={:?} drones={:?} fps={fps:.0}",
+            s.status,
+            m.map(|m| m.tick),
+            m.map(|m| m.players.len()),
+            m.map(|m| m.drones.len())
+        );
+    }
+    if s.mirror.as_ref().is_none_or(|m| m.players.is_empty()) {
+        return;
+    }
+    let started = *shot.started.get_or_insert(now);
+    if shot.taken || now - started < shot.after {
+        return;
+    }
+    shot.taken = true;
+    let fps = diags
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.average())
+        .unwrap_or(0.0);
+    let drones = s.mirror.as_ref().map_or(0, |m| m.drones.len());
+    eprintln!("{fps:.0} fps (average of recent frames), {drones} drones");
+    let Some(image) = shot.image.clone() else {
+        return;
+    };
+    let path = shot.path.clone();
+    commands
+        .spawn(Screenshot::image(image))
+        .observe(save_to_disk(path.clone()))
+        .observe(
+            move |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                eprintln!("saved {}", path.display());
+                exit.write(AppExit::Success);
+            },
+        );
+}

@@ -143,6 +143,11 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// A text field is taking typing.
+    pub fn editing(&self) -> bool {
+        self.editing
+    }
+
     pub fn new(page: Option<Page>) -> Menu {
         let mut m = Menu {
             page: None,
@@ -216,6 +221,8 @@ fn items(page: Page, m: &Menu) -> Vec<Item> {
             .map(Found)
             .chain([Address, JoinAddress, Back])
             .collect(),
+        // Phones are always full screen.
+        Page::Settings if cfg!(target_os = "android") => vec![Name, Shadows, Bloom, Vsync, Back],
         Page::Settings => vec![Name, Shadows, Bloom, Vsync, Fullscreen, Back],
         Page::Paused => vec![Resume, MainMenu, Quit],
         Page::Result => {
@@ -277,6 +284,16 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
     }
 }
 
+// Touch screens get their own wording for the controls.
+const TOUCH: bool = cfg!(target_os = "android");
+const DONE_TYPING: &str = if TOUCH { "tap it again" } else { "press Enter" };
+const CHANGE: &str = if TOUCH { "Tap" } else { "Select" };
+const KEYS_HINT: &str = if TOUCH {
+    "Tap to choose    < > change    Back: back"
+} else {
+    "Up/Down choose    Left/Right change    Enter select    Esc back"
+};
+
 /// The value shown at the right of a row. `editing` is true for the field
 /// taking keystrokes.
 fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Option<String> {
@@ -324,13 +341,13 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
             + " Each AI also has its own style: builder, raider, turtle or balanced.",
         Humans => "Human seats, including yours. The match starts when they are all filled.".into(),
         AiSeats => "Extra seats played by the AI.".into(),
-        Name if m.editing => "Type your name, then press Enter.".into(),
-        Name => "Shown to the other players. Press Enter to change it.".into(),
+        Name if m.editing => format!("Type your name, then {DONE_TYPING}."),
+        Name => format!("Shown to the other players. {CHANGE} it to change it."),
         Shadows => "Shadows from the key light. Turn them off for speed on older hardware.".into(),
         Bloom => "The glow around lights and walls. Turn it off for speed.".into(),
         Vsync => "Match the display's refresh rate. Off shows the highest frame rate, with some tearing.".into(),
         Fullscreen => "Borderless fullscreen on the current display.".into(),
-        Address if m.editing => "Type the host's address, then press Enter.".into(),
+        Address if m.editing => format!("Type the host's address, then {DONE_TYPING}."),
         Address => format!(
             "The host's address, like 192.168.1.20. Port {} is assumed if you leave it out.",
             net::DEFAULT_PORT
@@ -405,10 +422,13 @@ fn font(size: f32) -> TextFont {
 
 pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
     commands.spawn((
+        // Inset to the screen's safe area by `fit_ui` (lib.rs).
         Node {
             position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
+            left: px(0),
+            top: px(0),
+            right: px(0),
+            bottom: px(0),
             ..default()
         },
         UiTargetCamera(cam.0),
@@ -629,7 +649,7 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
             },
         ));
         r.spawn((
-            Text::new("Up/Down choose    Left/Right change    Enter select    Esc back"),
+            Text::new(KEYS_HINT),
             font(12.0),
             TextColor(palette::MUTED),
             Node {
@@ -918,7 +938,7 @@ pub fn navigate(
                 }
             };
             match &k.logical_key {
-                Key::Enter | Key::Escape | Key::Tab => done = true,
+                Key::Enter | Key::Escape | Key::Tab | Key::BrowserBack => done = true,
                 Key::Backspace => {
                     text.pop();
                 }
@@ -942,14 +962,7 @@ pub fn navigate(
             }
         }
         if done {
-            menu.editing = false;
-            let trimmed = settings.name.trim().to_string();
-            if trimmed.is_empty() {
-                settings.name = Settings::default().name;
-            } else if trimmed != settings.name {
-                settings.name = trimmed;
-            }
-            settings.save();
+            finish_editing(&mut menu, &mut settings);
         }
         return;
     }
@@ -1036,6 +1049,18 @@ fn step(v: usize, d: i32, lo: usize, hi: usize) -> usize {
     }
 }
 
+/// Leaves a text field, keeping what was typed.
+fn finish_editing(menu: &mut Menu, settings: &mut Settings) {
+    menu.editing = false;
+    let trimmed = settings.name.trim().to_string();
+    if trimmed.is_empty() {
+        settings.name = Settings::default().name;
+    } else if trimmed != settings.name {
+        settings.name = trimmed;
+    }
+    settings.save();
+}
+
 /// Act on queued selections.
 #[allow(clippy::too_many_arguments)]
 pub fn act(
@@ -1050,6 +1075,15 @@ pub fn act(
     }
     let before = settings.clone();
     for (item, d) in queue {
+        // A tap while typing (touch screens) finishes the field first; a
+        // tap on that same field just finishes it.
+        if menu.editing {
+            let field = menu.items.get(menu.focus).copied();
+            finish_editing(&mut menu, &mut settings);
+            if field == Some(item) {
+                continue;
+            }
+        }
         if let Some(i) = menu.items.iter().position(|&x| x == item) {
             menu.focus = i;
         }

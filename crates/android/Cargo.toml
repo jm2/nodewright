@@ -1,0 +1,19 @@
+[package]
+name = "nodewright-android"
+description = "Nodewright for Android: the client as the native library an app loads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# libnodewright.so, which the app's manifest names (scripts/build-android.sh).
+[lib]
+name = "nodewright"
+crate-type = ["cdylib"]
+
+[dependencies]
+client = { path = "../client" }
+bevy = { version = "0.20", features = ["android-native-activity"] }
+
+[lints]
+workspace = true

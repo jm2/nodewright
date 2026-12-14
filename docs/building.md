@@ -1,8 +1,8 @@
 # Building and releases
 
 Nodewright builds with stable Rust (via rustup) on Linux, Windows and macOS.
-The release archives are made on Linux: Linux natively and Windows by
-cross-compiling. macOS has to be built on a Mac.
+The release archives are made on Linux: Linux natively, and Windows and
+Android by cross-compiling. macOS has to be built on a Mac.
 
 ## On your own machine
 
@@ -122,15 +122,77 @@ Still open for the owner:
   keys an app's permissions (such as local network access) to it, so pick
   the final one before the first release.
 
+## Android
+
+```sh
+scripts/build-android.sh      # dist/nodewright-VERSION-android.apk, for phones (arm64) and x86_64 emulators
+scripts/build-android.sh --abi x86_64 --profile release   # quicker, for an emulator
+adb install -r dist/nodewright-VERSION-android.apk
+```
+
+It needs the Android SDK with build-tools and a platform, the NDK (both
+from Android Studio's SDK Manager or `sdkmanager`), and a JDK. The script
+uses `$ANDROID_HOME` if that folder exists, otherwise `~/Android/Sdk`, and
+the newest NDK, build-tools and platform in it.
+
+The game is the native library `libnodewright.so` (`crates/android`), run
+by Android's NativeActivity. With no Java code in the app, the script puts
+the APK together with the SDK's own tools (aapt2, zipalign, apksigner), and
+no Gradle. The app needs Android 8 (API 26, for the AAudio sound output) and
+targets the newest platform installed. `crates/android` is left out of the
+workspace's default members, so `cargo build` and `cargo test` on a desktop
+skip it.
+
+On Android:
+
+- Settings live in the app's private storage.
+- The interface is laid out for 1024×600 rather than 1280×720, so it shows
+  larger on phones, shrinks to fit the screen, and keeps clear of the
+  system bars (the safe area Android reports). On a landscape phone the
+  tool buttons come out about 30 dp tall, under Android's 48 dp guideline:
+  worth checking on a real phone.
+- Back works as Esc. Text fields bring up the on-screen keyboard; tapping
+  the field again finishes it.
+- No gamepads yet.
+- A match you host doesn't pause yet when the app goes to the background
+  (ADR 0007 asks for that).
+- LAN discovery isn't expected to work yet. Android only passes mDNS
+  traffic to an app holding a Wi-Fi multicast lock (ADR 0008), and taking
+  one needs Java (JNI). Joining by address works: the emulator joined a
+  server on the Linux host and played.
+
+**Tested** on the emulator (Android 14, x86_64, rendering through the host
+GPU, a 2400×1080 landscape phone screen): the menu, a skirmish, taps, node
+chains, panning, long-press orders, Back, typing a name and an address, and
+joining a game hosted on Linux. The emulator can't take two-finger input from
+`adb`, so pinch and twist are only covered by unit tests. **Not tested
+yet:** a real phone (the arm64 build), speed on phone GPUs, and a real
+on-screen keyboard.
+
+Signing: the script makes a debug key in `target/android/debug.keystore`.
+Release builds take `NODEWRIGHT_KEYSTORE`, `NODEWRIGHT_KEYSTORE_PASS` and
+`NODEWRIGHT_KEY_ALIAS`. For the owner to decide before a release:
+
+- **The release key.** Every update must be signed with the same key, so it
+  needs keeping safe (or Google Play's app signing holding it).
+- **The package name.** `org.nodewright.nodewright` is a placeholder, like
+  the macOS bundle identifier; it can't change once the app is published.
+- **Google Play** wants an Android App Bundle (`.aab`) rather than an APK.
+  bundletool can make one without Gradle. Not done yet.
+
 ## Icons
 
 `assets/icon/nodewright.svg` is the source, and `nodewright-small.svg` is a
-simpler drawing for 16–32 px. `scripts/make-icons.sh` renders the `.ico`,
-`.icns` and `.png` from them (needs ImageMagick with SVG support); the
-rendered files are committed so builds don't need ImageMagick.
+simpler drawing for 16–32 px. `nodewright-foreground.svg` is the Android
+adaptive icon's foreground: the drawing without its background, shrunk to
+fit the launcher's circle. `scripts/make-icons.sh` renders the `.ico`,
+`.icns`, `.png` and Android launcher icons from them (needs ImageMagick with
+SVG support). The rendered files are committed so builds don't need
+ImageMagick, and re-rendering unchanged sources gives the same bytes.
 
 ## Continuous builds
 
-None yet: the repository has no remote. Once it has one, the Linux and
-Windows archives can come from one Linux job running `scripts/package.sh`,
-and the macOS one from a macOS job running `scripts/bundle-macos.sh`.
+None yet: the repository has no remote. Once it has one, the Linux, Windows
+and Android builds can come from one Linux job (`scripts/package.sh`,
+`scripts/build-android.sh`), and the macOS one from a macOS job running
+`scripts/bundle-macos.sh`.
