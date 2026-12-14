@@ -76,7 +76,7 @@ raw snapshot states would look choppy on a high-refresh display.
     1% of real time on 98% of frames (it was 0.5× to 1.9×). Frame-to-frame
     drone speed varies 4% on average (was 20%), and that's the sim's own
     corners and stops. No stalled frames.
-- Drone positions travel exactly, in sim units (protocol major 1). Rounding
+- Drone positions travel exactly, in sim units. Rounding
   to 1/64 of a cell made a drone's speed alternate between about 0.8× and
   1.6× of true from one snapshot to the next.
 - Heading: each model turns smoothly towards its direction of travel.

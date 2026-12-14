@@ -16,9 +16,11 @@
 use serde::{Deserialize, Serialize};
 use sim::{Cell, Command, DroneKind, NodeState, PlayerId, Point, World, cell, pt};
 
-/// Major 1: drone positions travel exactly, in sim units.
-pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 0;
+/// The protocol version. It only changes for a change that would reach a
+/// released build; until the first release the wire format changes freely
+/// under 0.1 (ADR 0006).
+pub const PROTOCOL_MAJOR: u16 = 0;
+pub const PROTOCOL_MINOR: u16 = 1;
 /// ALPN token for QUIC connections. It names the transport, not the protocol
 /// version, so a peer on another major still gets through to the handshake
 /// and hears why it can't join.
@@ -120,7 +122,7 @@ pub struct Welcome {
     pub h: u16,
     pub tick_hz: u32,
     pub snapshot_hz: u32,
-    /// How this match can be won (minor 2). The rest of the ruleset is the
+    /// How this match can be won. The rest of the ruleset is the
     /// default one named by `ruleset_id` until rulesets are sent in full.
     pub win: WinView,
 }
@@ -159,7 +161,7 @@ impl WinView {
     }
 }
 
-/// The countdowns a match is under, as the ticks they run out at (minor 2).
+/// The countdowns a match is under, as the ticks they run out at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clock {
     /// Sudden death starts at this tick unless someone is eliminated or
@@ -225,51 +227,17 @@ pub struct PlayerView {
 /// What happened, for effects and alerts. Mirrors [`sim::Event`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventView {
-    Claimed {
-        player: PlayerId,
-        x: u16,
-        y: u16,
-    },
-    Released {
-        player: PlayerId,
-        x: u16,
-        y: u16,
-    },
-    NodePowered {
-        x: u16,
-        y: u16,
-    },
-    NodeDark {
-        x: u16,
-        y: u16,
-    },
-    NodeRemoved {
-        x: u16,
-        y: u16,
-    },
-    DroneLost {
-        id: u32,
-    },
-    ShardAppeared {
-        x: u16,
-        y: u16,
-    },
-    ShardCollected {
-        player: PlayerId,
-        x: u16,
-        y: u16,
-    },
-    Eliminated {
-        player: PlayerId,
-    },
-    MatchOver {
-        player: Option<PlayerId>,
-        by: u8,
-    },
-    /// Minor 2.
-    SuddenDeath {
-        ends: u32,
-    },
+    Claimed { player: PlayerId, x: u16, y: u16 },
+    Released { player: PlayerId, x: u16, y: u16 },
+    NodePowered { x: u16, y: u16 },
+    NodeDark { x: u16, y: u16 },
+    NodeRemoved { x: u16, y: u16 },
+    DroneLost { id: u32 },
+    ShardAppeared { x: u16, y: u16 },
+    ShardCollected { player: PlayerId, x: u16, y: u16 },
+    Eliminated { player: PlayerId },
+    MatchOver { player: Option<PlayerId>, by: u8 },
+    SuddenDeath { ends: u32 },
 }
 
 impl EventView {
@@ -321,7 +289,6 @@ pub struct Structure {
     pub events: Vec<EventView>,
     /// Winner (None = draw) and how, once the match is over.
     pub result: Option<(Option<PlayerId>, u8)>,
-    /// Minor 2.
     pub clock: Clock,
 }
 

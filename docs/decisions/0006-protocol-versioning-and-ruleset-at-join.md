@@ -18,6 +18,10 @@ binaries, and replays to remain playable.
   The server accepts the same major version and any minor version. Minor
   versions only add optional fields and message types, which old peers
   ignore. A major mismatch gets a clear "update required: need X" message.
+- **When the version changes** (owner, 2026-12-14): only for a change that
+  would reach a released build. Until the first release the protocol stays
+  at 0.1 and the wire format changes freely; every peer is built from the
+  same tree.
 - **Encoding:** a length-prefixed binary format via `postcard`/serde. Every
   message carries a type tag. Unknown tags and trailing fields are skipped.
 - **Ruleset at join:** the server sends the ruleset id and hash. A client
@@ -30,17 +34,15 @@ binaries, and replays to remain playable.
 
 ## Implementation notes (2026-12-13)
 
-- Protocol minor 2 adds, at the end of existing messages (old peers ignore
-  trailing bytes): the match's win rules in `Welcome`, a `Clock` of
-  countdowns in every structure update, and a `SuddenDeath` event.
+- The match's win rules travel in `Welcome`, a `Clock` of countdowns in
+  every structure update, and there's a `SuddenDeath` event.
 - Until rulesets travel in full, the client rebuilds the host's ruleset as
   the default one plus the win rules from `Welcome`, and checks the hash.
-
-- Protocol major 1 (2026-12-13): drone positions changed from 1/64 cell in
-  16 bits to exact sim units, which old peers can't read. The QUIC ALPN
-  token stays `nodewright/0`: it names the transport, so a peer on another
-  major still reaches the handshake and gets the "update required" message.
-  LAN browsers already hide games on another major.
+- Drone positions travel exactly, in sim units, not 1/64 cell in 16 bits.
+- The QUIC ALPN token (`nodewright/0`) names the transport, not the
+  protocol version, so a peer on another major still reaches the handshake
+  and gets the "update required" message. LAN browsers hide games on
+  another major.
 
 ## Consequences
 
