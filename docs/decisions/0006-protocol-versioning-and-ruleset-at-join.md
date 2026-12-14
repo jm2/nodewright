@@ -36,6 +36,12 @@ binaries, and replays to remain playable.
 - Until rulesets travel in full, the client rebuilds the host's ruleset as
   the default one plus the win rules from `Welcome`, and checks the hash.
 
+- Protocol major 1 (2026-12-13): drone positions changed from 1/64 cell in
+  16 bits to exact sim units, which old peers can't read. The QUIC ALPN
+  token stays `nodewright/0`: it names the transport, so a peer on another
+  major still reaches the handshake and gets the "update required" message.
+  LAN browsers already hide games on another major.
+
 ## Consequences
 
 - Balance patches and mods need no binary updates and can't desync anyone.

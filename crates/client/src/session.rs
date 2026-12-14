@@ -7,6 +7,8 @@ use std::sync::{Mutex, mpsc};
 use bevy::prelude::*;
 use net::{Fingerprint, Link, LinkEvent, SeatKind, ServerConfig, ServerHandle};
 use proto::{ClientMsg, Cmd, EventView, Lobby, Mirror, Publisher, SeatView, ServerMsg, Welcome};
+
+use crate::playback::Playback;
 use sim::{PlayerId, World};
 
 /// How this client got into a game (from the command line).
@@ -152,8 +154,10 @@ pub struct Session {
     pub events: Vec<EventView>,
     /// Bumped whenever board structure changes, so the scene knows to sync.
     pub structure_rev: u64,
-    /// When (app seconds) and at which tick the latest drone frame arrived.
-    drone_clock: Option<(f64, u32)>,
+    /// The clock drones are drawn by, once the match's tick rate is known.
+    playback: Option<Playback>,
+    /// The fractional tick to draw drones at this frame.
+    pub draw_tick: f64,
     bot: Option<(ai::Expander, f64)>,
     demo: Option<Demo>,
     demo_rx: Option<Mutex<mpsc::Receiver<Demo>>>,
@@ -176,7 +180,8 @@ impl Session {
             toasts: Vec::new(),
             events: Vec::new(),
             structure_rev: 0,
-            drone_clock: None,
+            playback: None,
+            draw_tick: 0.0,
             bot: None,
             demo: None,
             demo_rx: None,
@@ -282,16 +287,20 @@ impl Session {
         }
     }
 
-    /// The fractional tick to draw drones at: the newest sample minus one
-    /// snapshot interval, so there's always a pair to interpolate between
-    /// (ADR 0011).
-    pub fn render_tick(&self, now: f64) -> f64 {
-        let (Some((at, tick)), Some(w)) = (self.drone_clock, &self.welcome) else {
-            return 0.0;
+    /// Tell the playback clock about this frame's newest drone frame, and
+    /// set the tick to draw drones at.
+    fn update_playback(&mut self, now: f64) {
+        let (Some(w), Some(m)) = (&self.welcome, &self.mirror) else {
+            self.playback = None;
+            return;
         };
-        let hz = f64::from(w.tick_hz);
-        let delay = f64::from(w.tick_hz) / f64::from(w.snapshot_hz.max(1));
-        f64::from(tick) + (now - at) * hz - delay
+        let p = self
+            .playback
+            .get_or_insert_with(|| Playback::new(w.tick_hz, w.snapshot_hz));
+        if m.drone_tick > 0 {
+            p.arrived(now, m.drone_tick);
+        }
+        self.draw_tick = p.tick_at(now);
     }
 
     /// Display name for a seat.
@@ -311,7 +320,7 @@ impl Session {
 
     /// Run the self-simulated match: show it once warmed up, then advance it
     /// in real time and publish to the mirror as a server would.
-    fn run_demo(&mut self, now: f64, dt: f64) {
+    fn run_demo(&mut self, dt: f64) {
         let ready = self
             .demo_rx
             .as_ref()
@@ -349,7 +358,6 @@ impl Session {
             for f in Publisher::drone_frames(&d.world) {
                 m.apply_drones(f);
             }
-            self.drone_clock = Some((now, d.world.tick));
             self.mirror = Some(m);
             self.structure_rev += 1;
             self.status = Status::Playing;
@@ -377,7 +385,6 @@ impl Session {
                     }
                 }
                 self.structure_rev += 1;
-                self.drone_clock = Some((now, d.world.tick));
             }
         }
     }
@@ -474,11 +481,7 @@ impl Session {
             },
             LinkEvent::Drones(f) => {
                 if let Some(m) = self.mirror.as_mut() {
-                    let t = f.tick;
                     m.apply_drones(f);
-                    if self.drone_clock.is_none_or(|(_, last)| t > last) {
-                        self.drone_clock = Some((now, t));
-                    }
                 }
             }
             LinkEvent::Closed(reason) => {
@@ -518,7 +521,8 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
     for e in events {
         s.handle(e, now);
     }
-    s.run_demo(now, time.delta_secs_f64());
+    s.run_demo(time.delta_secs_f64());
+    s.update_playback(now);
     s.toasts.retain(|t| now - t.at < 6.0);
 
     // Autoplay: the scripted AI plays this seat from the mirror's view.

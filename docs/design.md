@@ -207,10 +207,10 @@ zoom range adapts to map size, so full zoom-out always fits the whole board.
   client draws at the display's rate (60, 120, 144, 240 Hz and up), supports
   variable refresh (G-Sync, FreeSync, ProMotion), and offers an optional frame
   cap to save battery.
-- Everything that moves is **interpolated** between the two latest simulation
-  snapshots, so motion is smooth at any refresh rate. This costs one snapshot
-  interval of display delay (17–33 ms on LAN), plus an adaptive jitter buffer
-  online.
+- Everything that moves is **interpolated** between simulation snapshots,
+  on a steady playback clock, so motion is smooth at any refresh rate. This
+  costs about 60 ms of display delay for drones at the default snapshot
+  rate: one snapshot interval plus an adaptive jitter buffer.
 - The camera, UI, hover previews, selection and effects run purely on the
   client at frame rate. Commands get **instant local feedback**: a ghost node
   appears on click, a spawn flash shows, an order line draws immediately. The

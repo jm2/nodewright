@@ -94,7 +94,7 @@ fn mirrors_track_a_real_match_including_a_late_joiner() {
     assert_matches(late.as_ref().unwrap(), &world);
 }
 
-fn dv(id: u32, x: u16) -> DroneView {
+fn dv(id: u32, x: u32) -> DroneView {
     DroneView {
         id,
         owner: 0,
@@ -121,7 +121,7 @@ fn drone_frames_split_and_drop_only_on_a_complete_frame() {
         tick: 12,
         part: 0,
         parts: 2,
-        drones: vec![dv(1, 64)],
+        drones: vec![dv(1, 1024)],
     });
     assert_eq!(m.drones.len(), 2);
     m.apply_drones(DroneFrame {
@@ -135,9 +135,10 @@ fn drone_frames_split_and_drop_only_on_a_complete_frame() {
         1,
         "drone 2 is gone once tick 12 is complete"
     );
-    // Interpolation runs between the last two samples (x 0 -> 64 = one cell).
+    // Interpolation runs between the samples either side (x 0 -> 1024 = one
+    // cell).
     let t = m.drones[&1];
-    let (x, _) = Mirror::drone_pos(&t, 11.0);
+    let (x, _) = t.pos(11.0);
     assert!((x - 0.5).abs() < 1e-9);
     // A stale datagram is ignored.
     m.apply_drones(DroneFrame {
@@ -239,4 +240,54 @@ fn the_match_clock_and_sudden_death_reach_the_mirror() {
         (None, Some(ends))
     );
     assert!(m.events.contains(&proto::EventView::SuddenDeath { ends }));
+}
+
+#[test]
+fn drone_tracks_interpolate_over_their_history_and_guess_a_little_past_it() {
+    let mut m = Mirror::new(8, 8);
+    // Ticks 10, 12, 14, 16, 18 at x = 0, 20, 40, 60, 80: only the last
+    // TRACK_LEN are kept.
+    for k in 0..5u32 {
+        m.apply_drones(DroneFrame {
+            tick: 10 + 2 * k,
+            part: 0,
+            parts: 1,
+            drones: vec![dv(1, 20 * k)],
+        });
+    }
+    let t = m.drones[&1];
+    assert_eq!(t.samples().len(), proto::TRACK_LEN);
+    assert_eq!(t.samples()[0].0, 12);
+    let x = |tick: f64| t.pos(tick).0 * 1024.0;
+    // Inside the history: exact, whichever pair of samples it falls between.
+    for (tick, want) in [(12.0, 20.0), (13.0, 30.0), (15.5, 55.0), (18.0, 80.0)] {
+        assert!((x(tick) - want).abs() < 1e-9, "tick {tick}");
+    }
+    // Before it, hold at the oldest sample.
+    assert!((x(5.0) - 20.0).abs() < 1e-9);
+    // A late frame: carry on for one step's worth (2 ticks), then hold.
+    assert!((x(19.0) - 90.0).abs() < 1e-9);
+    assert!((x(25.0) - 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_full_drone_datagram_fits_a_typical_mtu() {
+    // Generous bounds: two million drones made in a match, 127 players,
+    // boards up to 2,000 cells across.
+    let worst = DroneView {
+        id: (1 << 21) - 1,
+        owner: 127,
+        kind: 2,
+        x: 2000 * 1024,
+        y: 2000 * 1024,
+        hp: 255,
+    };
+    let f = DroneFrame {
+        tick: u32::MAX,
+        part: 0,
+        parts: 1,
+        drones: vec![worst; proto::DRONES_PER_DATAGRAM],
+    };
+    let n = encode(&f).len();
+    assert!(n <= 1100, "{n} bytes");
 }

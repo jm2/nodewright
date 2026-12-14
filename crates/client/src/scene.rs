@@ -273,8 +273,9 @@ fn mat(h: &Handle<StandardMaterial>) -> MeshMaterial3d<StandardMaterial> {
 pub struct Spin(pub f32);
 #[derive(Component)]
 pub struct Bob(pub f32);
+/// A light that sputters; the value staggers it against its neighbours.
 #[derive(Component)]
-pub struct Flicker;
+pub struct Flicker(pub f32);
 #[derive(Component)]
 pub struct Ripple {
     born: f32,
@@ -727,9 +728,6 @@ fn spawn_node(
         Visibility::default(),
         OnBoard,
     ));
-    if sapped {
-        e.insert(Flicker);
-    }
     e.with_children(|c| {
         c.spawn(part(
             kit,
@@ -765,12 +763,17 @@ fn spawn_node(
         } else {
             mat(&kit.bulb_off)
         };
-        c.spawn(part(
+        let mut b = c.spawn(part(
             kit,
             "node_bulb",
             bulb,
             Transform::from_xyz(0.0, top + 0.08, 0.0),
         ));
+        if sapped {
+            // A node being sapped sputters like a failing light; each one
+            // out of step with its neighbours.
+            b.insert(Flicker(f32::from(x) * 0.37 + f32::from(y) * 0.71));
+        }
     });
     e.id()
 }
@@ -1042,10 +1045,10 @@ pub fn sync_drones(
         return;
     }
     let Some(m) = s.mirror.as_ref() else { return };
-    let tick = s.render_tick(time.elapsed_secs_f64());
+    let tick = s.draw_tick;
     let dt = time.delta_secs();
     for (&id, t) in &m.drones {
-        let (x, y) = Mirror::drone_pos(t, tick);
+        let (x, y) = t.pos(tick);
         let at = Vec2::new(x as f32, y as f32);
         let e = *st
             .drones
@@ -1088,7 +1091,7 @@ pub fn animate(
     time: Res<Time>,
     mut spin: Query<(&mut Transform, &Spin), Without<Bob>>,
     mut bob: Query<(&mut Transform, &Bob), Without<Spin>>,
-    mut flicker: Query<&mut Visibility, With<Flicker>>,
+    mut flicker: Query<(&mut Visibility, &Flicker)>,
     mut ripples: RippleQuery,
     lattice: Query<&Lattice>,
     rig: Res<Rig>,
@@ -1102,12 +1105,18 @@ pub fn animate(
     for (mut tf, b) in &mut bob {
         tf.translation.y = 0.04 * (t * 2.2 + b.0).sin() + 0.04;
     }
-    for mut v in &mut flicker {
-        *v = if (t * 7.0).fract() < 0.5 {
+    for (mut v, f) in &mut flicker {
+        // Mostly lit, with brief dropouts at uneven intervals: two slow
+        // waves only dip below the line together now and then.
+        let k = (t * 13.1 + f.0).sin() + (t * 21.7 + 2.1 * f.0).sin();
+        let want = if k > -1.1 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        if *v != want {
+            *v = want;
+        }
     }
     for (e, mut tf, r) in &mut ripples {
         let age = t - r.born;

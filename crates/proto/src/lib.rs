@@ -16,14 +16,18 @@
 use serde::{Deserialize, Serialize};
 use sim::{Cell, Command, DroneKind, NodeState, PlayerId, Point, World, cell, pt};
 
-pub const PROTOCOL_MAJOR: u16 = 0;
-pub const PROTOCOL_MINOR: u16 = 2;
-/// ALPN token for QUIC connections.
+/// Major 1: drone positions travel exactly, in sim units.
+pub const PROTOCOL_MAJOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 0;
+/// ALPN token for QUIC connections. It names the transport, not the protocol
+/// version, so a peer on another major still gets through to the handshake
+/// and hears why it can't join.
 pub const ALPN: &[u8] = b"nodewright/0";
-/// Positions travel in 1/64 of a cell.
-pub const POS_DIV: i32 = sim::geom::UNIT / 64;
 /// Drone frames are split so each datagram stays well under a typical MTU.
 pub const DRONES_PER_DATAGRAM: usize = 80;
+/// Samples the client keeps per drone: enough to interpolate across a frame
+/// that arrives late or not at all.
+pub const TRACK_LEN: usize = 4;
 
 // ---------- client to server ----------
 
@@ -335,9 +339,10 @@ pub struct DroneView {
     pub id: u32,
     pub owner: PlayerId,
     pub kind: u8,
-    /// Position in 1/64 cell.
-    pub x: u16,
-    pub y: u16,
+    /// Position in sim units ([`sim::geom::UNIT`] per cell), exact: rounding
+    /// here shows up as drones speeding up and slowing down.
+    pub x: u32,
+    pub y: u32,
     /// Health as a fraction of full, 0–255.
     pub hp: u8,
 }
@@ -428,8 +433,8 @@ fn player_views(w: &World) -> Vec<PlayerView> {
         .collect()
 }
 
-fn quantize(v: i32) -> u16 {
-    ((v + POS_DIV / 2) / POS_DIV).clamp(0, i32::from(u16::MAX)) as u16
+fn coord(v: i32) -> u32 {
+    v.max(0).unsigned_abs()
 }
 
 /// Builds snapshots on the server. It keeps a copy of what it last sent, so
@@ -558,8 +563,8 @@ impl Publisher {
                     id: d.id,
                     owner: d.owner,
                     kind: kind_to(d.kind),
-                    x: quantize(d.pos.x),
-                    y: quantize(d.pos.y),
+                    x: coord(d.pos.x),
+                    y: coord(d.pos.y),
                     hp: (i64::from(d.hp.max(0)) * 255 / i64::from(max)).min(255) as u8,
                 }
             })
@@ -585,16 +590,82 @@ impl Publisher {
 
 // ---------- client side: messages -> what to draw ----------
 
-/// One drone as the client knows it: the last two samples, for interpolation.
+/// One drone as the client knows it: its last few samples, for interpolation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DroneTrack {
     pub owner: PlayerId,
     pub kind: u8,
     pub hp: u8,
-    /// (tick, x, y) in 1/64 cell, older first.
-    pub prev: (u32, u16, u16),
-    pub cur: (u32, u16, u16),
+    /// (tick, x, y) in sim units, oldest first; the first `len` are used.
+    samples: [(u32, u32, u32); TRACK_LEN],
+    len: u8,
 }
+
+impl DroneTrack {
+    pub fn new(owner: PlayerId, kind: u8, hp: u8, sample: (u32, u32, u32)) -> DroneTrack {
+        DroneTrack {
+            owner,
+            kind,
+            hp,
+            samples: [sample; TRACK_LEN],
+            len: 1,
+        }
+    }
+
+    /// The samples held, oldest first.
+    pub fn samples(&self) -> &[(u32, u32, u32)] {
+        &self.samples[..usize::from(self.len)]
+    }
+
+    pub fn latest(&self) -> (u32, u32, u32) {
+        self.samples[usize::from(self.len) - 1]
+    }
+
+    /// Add a sample newer than any held, dropping the oldest when full.
+    pub fn push(&mut self, sample: (u32, u32, u32)) {
+        debug_assert!(sample.0 > self.latest().0);
+        if usize::from(self.len) == TRACK_LEN {
+            self.samples.rotate_left(1);
+            self.samples[TRACK_LEN - 1] = sample;
+        } else {
+            self.samples[usize::from(self.len)] = sample;
+            self.len += 1;
+        }
+    }
+
+    /// Position in cells at fractional `tick`: interpolated between the
+    /// samples either side of it. Before the oldest sample it holds there.
+    /// Past the newest (its frame is late) it carries on along the last
+    /// step, for no longer than that step took, then holds.
+    pub fn pos(&self, tick: f64) -> (f64, f64) {
+        #![allow(clippy::float_arithmetic)]
+        let s = self.samples();
+        let unit = f64::from(sim::geom::UNIT);
+        let at = |(_, x, y): (u32, u32, u32)| (f64::from(x) / unit, f64::from(y) / unit);
+        let lerp = |a: (u32, u32, u32), b: (u32, u32, u32), t: f64| {
+            let k = (t - f64::from(a.0)) / f64::from(b.0 - a.0);
+            let ((x0, y0), (x1, y1)) = (at(a), at(b));
+            (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
+        };
+        let (first, last) = (s[0], s[s.len() - 1]);
+        if s.len() == 1 || tick <= f64::from(first.0) {
+            return at(first);
+        }
+        if tick >= f64::from(last.0) {
+            let prev = s[s.len() - 2];
+            let reach = f64::from(last.0 - prev.0).min(EXTRAPOLATE_TICKS);
+            return lerp(prev, last, tick.min(f64::from(last.0) + reach));
+        }
+        let i = s
+            .iter()
+            .position(|p| f64::from(p.0) > tick)
+            .unwrap_or(s.len() - 1);
+        lerp(s[i - 1], s[i], tick)
+    }
+}
+
+/// The furthest [`DroneTrack::pos`] guesses past the newest sample, in ticks.
+const EXTRAPOLATE_TICKS: f64 = 6.0;
 
 /// The client's copy of the match: enough to draw it and to preview moves.
 #[derive(Clone, Debug)]
@@ -714,23 +785,15 @@ impl Mirror {
         for d in &f.drones {
             let sample = (f.tick, d.x, d.y);
             match self.drones.get_mut(&d.id) {
-                Some(t) if t.cur.0 < f.tick => {
-                    t.prev = t.cur;
-                    t.cur = sample;
+                Some(t) => {
+                    if t.latest().0 < f.tick {
+                        t.push(sample);
+                    }
                     t.hp = d.hp;
                 }
-                Some(t) => t.hp = d.hp,
                 None => {
-                    self.drones.insert(
-                        d.id,
-                        DroneTrack {
-                            owner: d.owner,
-                            kind: d.kind,
-                            hp: d.hp,
-                            prev: sample,
-                            cur: sample,
-                        },
-                    );
+                    self.drones
+                        .insert(d.id, DroneTrack::new(d.owner, d.kind, d.hp, sample));
                 }
             }
         }
@@ -748,23 +811,6 @@ impl Mirror {
             self.drones.retain(|id, _| alive.contains(id));
             self.pending.clear();
         }
-    }
-
-    /// A drone's position (in cells) at fractional `tick`, interpolated
-    /// between its last two samples and clamped to them.
-    pub fn drone_pos(t: &DroneTrack, tick: f64) -> (f64, f64) {
-        #![allow(clippy::float_arithmetic)]
-        let (t0, x0, y0) = t.prev;
-        let (t1, x1, y1) = t.cur;
-        let a = if t1 > t0 {
-            ((tick - f64::from(t0)) / f64::from(t1 - t0)).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let s = f64::from(sim::geom::UNIT) / f64::from(POS_DIV);
-        let x = (f64::from(x0) + (f64::from(x1) - f64::from(x0)) * a) / s;
-        let y = (f64::from(y0) + (f64::from(y1) - f64::from(y0)) * a) / s;
-        (x, y)
     }
 
     /// A `sim::World` holding this mirror's nodes, claims, energy and drones
@@ -802,15 +848,15 @@ impl Mirror {
             w.players[usize::from(p.id)].energy = p.energy;
             w.players[usize::from(p.id)].alive = p.alive;
         }
-        let cell_of = |v: u16| {
-            (i32::from(v) * POS_DIV / sim::geom::UNIT).clamp(0, i32::from(u16::MAX)) as u16
+        let cell_of = |v: u32, n: u16| {
+            u16::try_from(v / sim::geom::UNIT.unsigned_abs())
+                .unwrap_or(u16::MAX)
+                .min(n.saturating_sub(1))
         };
         for t in self.drones.values() {
             if let Some(kind) = kind_from(t.kind) {
-                let c = cell(
-                    cell_of(t.cur.1).min(self.w.saturating_sub(1)),
-                    cell_of(t.cur.2).min(self.h.saturating_sub(1)),
-                );
+                let (_, x, y) = t.latest();
+                let c = cell(cell_of(x, self.w), cell_of(y, self.h));
                 w.force_drone(t.owner, kind, c);
             }
         }

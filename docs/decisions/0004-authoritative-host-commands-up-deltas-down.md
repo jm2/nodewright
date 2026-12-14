@@ -26,7 +26,7 @@
   Wi-Fi). Each snapshot contains:
   - territory and node changes, all of them (they're small);
   - drones inside the client's interest area (all of them when fog is off),
-    with quantized positions;
+    with exact positions (in sim units);
   - events (claims, explosions, alerts).
 
   Reliable ordered streams carry structural changes. Unreliable datagrams
