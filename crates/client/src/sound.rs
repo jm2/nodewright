@@ -126,8 +126,10 @@ impl Sfx {
             Sfx::UiMove | Sfx::Tool => 0.03,
             Sfx::Place => 0.045,
             Sfx::Kill | Sfx::DroneLost | Sfx::Launch => 0.1,
-            Sfx::Claim | Sfx::Order | Sfx::Reject => 0.15,
+            Sfx::Order | Sfx::Reject => 0.15,
             Sfx::Shard | Sfx::Lost => 0.4,
+            // Long enough that the arpeggio doesn't trip over itself.
+            Sfx::Claim => 0.6,
             Sfx::CoreAlarm => 2.5,
             Sfx::Alert | Sfx::PowerDown => 4.0,
             _ => 0.5,
@@ -573,7 +575,11 @@ pub fn listen(
     st.tool = Some(ptr.tool);
     let playing = s.status == Status::Playing;
     if playing && !st.playing {
+        // A new match, perhaps straight after the last one.
         q.push(Sfx::Start);
+        st.over = false;
+        st.integrity = None;
+        st.sapped = 0;
     }
     st.playing = playing;
 
