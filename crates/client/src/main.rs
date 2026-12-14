@@ -19,7 +19,19 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match client::Launch::from_args(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, dir] = &args[..]
+        && flag == "--write-sounds"
+    {
+        return match client::write_sounds(std::path::Path::new(dir)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("can't write the sounds to {dir}: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match client::Launch::from_args(args) {
         Ok(launch) => {
             client::run(launch);
             ExitCode::SUCCESS

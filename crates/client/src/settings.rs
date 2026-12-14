@@ -97,6 +97,8 @@ pub struct Settings {
     pub bloom: bool,
     pub vsync: bool,
     pub fullscreen: bool,
+    /// Sound volume, 0 (off) to 10.
+    pub volume: u8,
     /// Skirmish: AI opponents.
     pub opponents: usize,
     /// Board edge in cells (skirmish and hosting).
@@ -127,6 +129,7 @@ impl Default for Settings {
             bloom: true,
             vsync: true,
             fullscreen: false,
+            volume: 7,
             opponents: 3,
             size: 24,
             victory: Victory::LastStanding,
@@ -196,6 +199,7 @@ impl Settings {
                 "bloom" => s.bloom = flag,
                 "vsync" => s.vsync = flag,
                 "fullscreen" => s.fullscreen = flag,
+                "volume" => s.volume = v.parse().unwrap_or(s.volume).min(10),
                 "opponents" => s.opponents = v.parse().unwrap_or(s.opponents).clamp(1, 15),
                 "size" => {
                     s.size = v
@@ -227,12 +231,13 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "# Nodewright settings\nname = {}\nshadows = {}\nbloom = {}\nvsync = {}\nfullscreen = {}\nopponents = {}\nsize = {}\nvictory = {}\ndifficulty = {}\nhumans = {}\nhost_ais = {}\naddress = {}\n",
+            "# Nodewright settings\nname = {}\nshadows = {}\nbloom = {}\nvsync = {}\nfullscreen = {}\nvolume = {}\nopponents = {}\nsize = {}\nvictory = {}\ndifficulty = {}\nhumans = {}\nhost_ais = {}\naddress = {}\n",
             self.name,
             self.shadows,
             self.bloom,
             self.vsync,
             self.fullscreen,
+            self.volume,
             self.opponents,
             self.size,
             self.victory.key(),
@@ -269,6 +274,7 @@ mod tests {
         let s = Settings {
             name: "Ada".into(),
             shadows: false,
+            volume: 3,
             opponents: 7,
             size: 48,
             victory: Victory::Dominion,
@@ -279,11 +285,12 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
-        let odd = Settings::parse("size = 13\nopponents = 99\nvictory = nope\nname =\n");
+        let odd =
+            Settings::parse("size = 13\nopponents = 99\nvictory = nope\nname =\nvolume = 40\n");
         let d = Settings::default();
         assert_eq!(
-            (odd.size, odd.opponents, odd.victory, odd.name),
-            (d.size, 15, d.victory, d.name)
+            (odd.size, odd.opponents, odd.victory, odd.name, odd.volume),
+            (d.size, 15, d.victory, d.name, 10)
         );
     }
 }

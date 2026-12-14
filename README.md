@@ -58,7 +58,8 @@ nodewright --menu --screenshot menu.png --after 5 [--page skirmish|host|join|set
 ```
 
 `NODEWRIGHT_CONFIG=DIR` keeps settings in another folder (tests, portable
-installs).
+installs). `nodewright --write-sounds DIR` saves the game's sounds (all
+synthesised in code) as WAV files.
 
 Other tools:
 

@@ -85,6 +85,7 @@ enum Item {
     Bloom,
     Vsync,
     Fullscreen,
+    Volume,
     Address,
     JoinAddress,
     Found(usize),
@@ -108,7 +109,7 @@ impl Item {
     fn kind(self) -> Kind {
         use Item::*;
         match self {
-            Opponents | Board | Victory | Difficulty | Humans | AiSeats => Kind::Stepper,
+            Opponents | Board | Victory | Difficulty | Humans | AiSeats | Volume => Kind::Stepper,
             Shadows | Bloom | Vsync | Fullscreen => Kind::Toggle,
             Name | Address => Kind::Field,
             _ => Kind::Action,
@@ -146,6 +147,11 @@ impl Menu {
     /// A text field is taking typing.
     pub fn editing(&self) -> bool {
         self.editing
+    }
+
+    /// The row with the focus.
+    pub fn focus(&self) -> usize {
+        self.focus
     }
 
     pub fn new(page: Option<Page>) -> Menu {
@@ -222,8 +228,10 @@ fn items(page: Page, m: &Menu) -> Vec<Item> {
             .chain([Address, JoinAddress, Back])
             .collect(),
         // Phones are always full screen.
-        Page::Settings if cfg!(target_os = "android") => vec![Name, Shadows, Bloom, Vsync, Back],
-        Page::Settings => vec![Name, Shadows, Bloom, Vsync, Fullscreen, Back],
+        Page::Settings if cfg!(target_os = "android") => {
+            vec![Name, Volume, Shadows, Bloom, Vsync, Back]
+        }
+        Page::Settings => vec![Name, Volume, Shadows, Bloom, Vsync, Fullscreen, Back],
         Page::Paused => vec![Resume, MainMenu, Quit],
         Page::Result => {
             if m.last_game.as_ref().is_some_and(Options::hosts) {
@@ -254,6 +262,7 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
         Bloom => "Glow".into(),
         Vsync => "VSync".into(),
         Fullscreen => "Fullscreen".into(),
+        Volume => "Sound".into(),
         Address => "Address".into(),
         JoinAddress => "Join this address".into(),
         Found(i) => m
@@ -310,6 +319,8 @@ fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Opti
         Item::Bloom => on(s.bloom),
         Item::Vsync => on(s.vsync),
         Item::Fullscreen => on(s.fullscreen),
+        Item::Volume if s.volume == 0 => "Off".into(),
+        Item::Volume => format!("{} / 10", s.volume),
         Item::Name => format!("{}{caret}", s.name),
         Item::Address if s.address.is_empty() && !editing => "host or host:port".into(),
         Item::Address => format!("{}{caret}", s.address),
@@ -347,6 +358,7 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
         Bloom => "The glow around lights and walls. Turn it off for speed.".into(),
         Vsync => "Match the display's refresh rate. Off shows the highest frame rate, with some tearing.".into(),
         Fullscreen => "Borderless fullscreen on the current display.".into(),
+        Volume => "How loud the game's sounds are.".into(),
         Address if m.editing => format!("Type the host's address, then {DONE_TYPING}."),
         Address => format!(
             "The host's address, like 192.168.1.20. Port {} is assumed if you leave it out.",
@@ -1118,6 +1130,7 @@ pub fn act(
             Item::Bloom => s.bloom = !s.bloom,
             Item::Vsync => s.vsync = !s.vsync,
             Item::Fullscreen => s.fullscreen = !s.fullscreen,
+            Item::Volume => s.volume = step(usize::from(s.volume), d, 0, 10) as u8,
             Item::Name | Item::Address => menu.editing = true,
             Item::StartSkirmish => {
                 let opts = Options {

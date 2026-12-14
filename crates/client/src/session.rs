@@ -159,6 +159,8 @@ pub struct Session {
     pub toasts: Vec<Toast>,
     /// Events not yet turned into effects.
     pub events: Vec<EventView>,
+    /// The same events, not yet turned into sounds.
+    pub heard: Vec<EventView>,
     /// Bumped whenever board structure changes, so the scene knows to sync.
     pub structure_rev: u64,
     /// The clock drones are drawn by, once the match's tick rate is known.
@@ -186,6 +188,7 @@ impl Session {
             hosting: None,
             toasts: Vec::new(),
             events: Vec::new(),
+            heard: Vec::new(),
             structure_rev: 0,
             playback: None,
             draw_tick: 0.0,
@@ -383,6 +386,7 @@ impl Session {
                 let delta = d.publisher.delta(&d.world);
                 if let Some(m) = self.mirror.as_mut() {
                     m.apply_delta(&delta);
+                    self.heard.extend_from_slice(&m.events);
                     self.events.append(&mut m.events);
                     for f in Publisher::drone_frames(&d.world) {
                         m.apply_drones(f);
@@ -461,6 +465,7 @@ impl Session {
                     if let Some(m) = self.mirror.as_mut() {
                         m.apply_delta(&d);
                         self.structure_rev += 1;
+                        self.heard.extend_from_slice(&m.events);
                         self.events.append(&mut m.events);
                         if m.result.is_some() && self.status != Status::Over {
                             self.status = Status::Over;

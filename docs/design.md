@@ -308,6 +308,30 @@ Budgets to validate with prototypes:
 - 144 fps at 1440p on a mid-range desktop GPU, with 16 players on 128×128;
 - 60 fps on recent phones at Low or Medium.
 
+### Sound
+
+Built 2026-12-14 (`client/src/sound.rs`). Every sound is synthesised when the
+game starts, from recipes in the code: FM bells, tones with pitch glides, and
+filtered noise. No recorded or third-party samples are used, so there's
+nothing to license and no sound files to ship. The palette matches the look:
+glassy and soft rather than retro. `nodewright --write-sounds DIR` saves them
+as WAV files to listen to.
+
+- **Your actions**, at once: placing a node (a glass tick, varied slightly in
+  pitch so chains don't drone), launching a drone, giving an order, a refusal.
+- **What happens to you** (from the server's events): cells claimed (a rising
+  arpeggio) or lost, a node starting to be drained (a two-tone alert), a node
+  going dark, your core losing integrity (a low pulse), a drone of yours
+  destroyed, a rival drone destroyed near yours, a shard collected.
+- **The match:** its start, sudden death, a player knocked out, winning and
+  losing.
+- **The menu:** moving and opening pages, changing tools.
+
+Each sound has a minimum gap between plays (alarms several seconds), so busy
+moments don't turn to noise. Events elsewhere on the board are silent; the
+menu's backdrop match is silent. A Sound setting (0–10) sets the volume.
+Not built: positional sound, music, and the edge-of-screen alert indicator.
+
 ## 7. Scale (16+ players)
 
 - No fixed player limit in the sim or protocol. Player ids are `u16`.

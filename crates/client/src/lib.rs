@@ -11,6 +11,7 @@ mod playback;
 mod scene;
 mod session;
 mod settings;
+mod sound;
 mod touch;
 
 use std::path::PathBuf;
@@ -35,6 +36,8 @@ use menu::{Menu, Page, Screen};
 use session::{Mode, Options, Session};
 use settings::Settings;
 
+pub use sound::write_all as write_sounds;
+
 /// Command-line usage (desktop).
 pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
                   [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
@@ -42,6 +45,7 @@ pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--nam
                   [--no-vsync] [--no-shadows] [--no-bloom] [--autoplay]
                   [--screenshot PATH --after SECS [--res WxH] [--view X,Y,ZOOM,YAW]
                    [--cursor PX,PY] [--tool 0-4] [--menu [--page NAME]]]
+       nodewright --write-sounds DIR    (save the game's sounds as WAV files)
 With no game options it opens the main menu.";
 
 /// How to start: the menu, or straight into a match, and the options for it.
@@ -276,8 +280,12 @@ pub fn run(cli: Launch) {
     if cli.shot.is_some() {
         // Offscreen: no display server needed, and the loop runs flat out so
         // the printed frame rate measures the renderer, not a window cap.
+        // Silent too: test renders shouldn't make noise.
         app.add_plugins((
-            DefaultPlugins.set(window).disable::<WinitPlugin>(),
+            DefaultPlugins
+                .set(window)
+                .disable::<WinitPlugin>()
+                .disable::<bevy::audio::AudioPlugin>(),
             ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO),
         ));
     } else if cfg!(target_os = "android") {
@@ -314,12 +322,14 @@ pub fn run(cli: Launch) {
         .insert_resource(camera::VirtualCursor(cli.cursor))
         .init_resource::<input::Preview>()
         .init_resource::<touch::Gestures>()
+        .init_resource::<sound::SoundQueue>()
         .add_systems(PreUpdate, back_is_escape.after(InputSystems))
         .add_systems(
             Startup,
             (
                 spawn_camera,
                 scene::setup_kit,
+                sound::setup,
                 input::setup_ghost,
                 hud::setup.after(spawn_camera),
                 menu::setup.after(hud::setup),
@@ -359,6 +369,9 @@ pub fn run(cli: Launch) {
                 apply_settings,
                 fit_ui,
                 soft_keyboard,
+                sound::listen,
+                sound::play,
+                sound::volume,
             )
                 .chain()
                 .after(scene::animate),

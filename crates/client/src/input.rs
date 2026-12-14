@@ -10,6 +10,7 @@ use sim::{Command, DroneKind, Reject, World};
 use crate::camera::{MainCamera, Rig, VirtualCursor, cursor_on_board};
 use crate::palette;
 use crate::session::{Session, Status};
+use crate::sound::{Sfx, SoundQueue};
 use crate::touch::Gestures;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -121,6 +122,7 @@ pub fn pick_and_act(
     time: Res<Time>,
     virtual_cursor: Option<Res<VirtualCursor>>,
     touch: Res<Gestures>,
+    mut sfx: ResMut<SoundQueue>,
 ) {
     // Tool selection.
     for (code, i) in [
@@ -256,6 +258,7 @@ pub fn pick_and_act(
             at,
         });
         s.toast(now, order_text(k, at.is_some()), false);
+        sfx.push(Sfx::Order);
         return;
     }
     // Holding the button with the node tool draws a chain of nodes.
@@ -271,8 +274,16 @@ pub fn pick_and_act(
             Some(Ok(())) | None => {
                 s.send(cmd);
                 ptr.dragged = Some(t);
+                sfx.push(if ptr.tool == Tool::Node {
+                    Sfx::Place
+                } else {
+                    Sfx::Launch
+                });
             }
-            Some(Err(r)) if click => s.toast(now, reject_text(r), true),
+            Some(Err(r)) if click => {
+                s.toast(now, reject_text(r), true);
+                sfx.push(Sfx::Reject);
+            }
             Some(Err(_)) => {}
         }
     }
