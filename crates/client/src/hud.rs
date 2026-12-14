@@ -35,6 +35,12 @@ pub struct RowText(usize);
 pub struct TrayButton(usize);
 #[derive(Component)]
 pub struct TrayText(usize);
+/// Lit on a drone's tray button while that kind has a standing order.
+#[derive(Component)]
+pub struct OrderDot(usize);
+/// The controls hint in the bottom-left corner.
+#[derive(Component)]
+pub struct HelpLine;
 #[derive(Component)]
 pub struct LobbyPanel;
 #[derive(Component)]
@@ -192,6 +198,19 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
                     TrayButton(i),
                 ))
                 .with_children(|b| {
+                    b.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: px(5),
+                            right: px(6),
+                            width: px(8),
+                            height: px(8),
+                            border_radius: BorderRadius::all(px(4)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                        OrderDot(i),
+                    ));
                     b.spawn((Text::new(name), font(15.0), TextColor(palette::TEXT)));
                     b.spawn((
                         Text::new(format!("[{key}]")),
@@ -290,9 +309,10 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
         .with_children(|p| {
             p.spawn((Text::new(""), font(12.0), TextColor(palette::MUTED), Fps));
             p.spawn((
-                Text::new("Wheel zoom   Q/E rotate   WASD pan   Tab overview   Home reset"),
+                Text::new(CAMERA_HELP),
                 font(12.0),
                 TextColor(palette::MUTED),
+                HelpLine,
             ));
         })
         .id();
@@ -622,6 +642,49 @@ pub fn update(
             Some(c) => format!("[{key}]  {}", energy_text(c)),
             None => format!("[{key}]"),
         };
+    }
+}
+
+// Short lines, so they clear the tool tray on a 1280-wide window.
+const CAMERA_HELP: &str = "Wheel zoom   Q/E rotate   WASD pan\nTab overview   Home reset";
+const ORDER_HELP: &str = "Click your territory: launch one\nClick elsewhere or Shift-click: send them\nX: cancel the order";
+
+/// Standing orders in the HUD: a dot on each drone button with an order,
+/// and the controls hint while a drone tool is held.
+pub fn show_orders(
+    s: Res<Session>,
+    ptr: Res<Pointer>,
+    mut dots: Query<(&mut BackgroundColor, &OrderDot)>,
+    mut help: Query<&mut Text, With<HelpLine>>,
+) {
+    let me = s.you();
+    let focus = me
+        .and_then(|p| {
+            s.mirror
+                .as_ref()
+                .and_then(|m| m.players.get(usize::from(p)))
+        })
+        .map_or([None; 3], |p| p.focus);
+    let colour = palette::team(me.unwrap_or(0));
+    for (mut bg, dot) in &mut dots {
+        let lit = match Tool::TRAY[dot.0].0 {
+            Tool::Drone(k) => focus[k.index()].is_some(),
+            _ => false,
+        };
+        let want = if lit { colour } else { Color::NONE };
+        if bg.0 != want {
+            bg.0 = want;
+        }
+    }
+    let line = if matches!(ptr.tool, Tool::Drone(_)) {
+        ORDER_HELP
+    } else {
+        CAMERA_HELP
+    };
+    for mut t in &mut help {
+        if t.0 != line {
+            t.0 = line.into();
+        }
     }
 }
 

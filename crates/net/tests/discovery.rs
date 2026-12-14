@@ -12,7 +12,7 @@ fn a_hosted_game_shows_up_on_the_lan_with_its_fingerprint() {
     let name = format!("Discovery test {}", std::process::id());
     let server = net::start(ServerConfig {
         name: name.clone(),
-        seats: vec![SeatKind::Human, SeatKind::Ai],
+        seats: vec![SeatKind::Human, SeatKind::AI],
         bind: Some("0.0.0.0:0".parse().unwrap()),
         advertise: true,
         ..ServerConfig::default()
@@ -45,7 +45,7 @@ fn a_full_game_is_withdrawn_from_the_lan() {
     let name = format!("Withdraw test {}", std::process::id());
     let server = net::start(ServerConfig {
         name: name.clone(),
-        seats: vec![SeatKind::Human, SeatKind::Ai],
+        seats: vec![SeatKind::Human, SeatKind::AI],
         bind: Some("0.0.0.0:0".parse().unwrap()),
         advertise: true,
         ..ServerConfig::default()

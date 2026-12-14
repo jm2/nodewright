@@ -49,8 +49,20 @@ pub enum ClientMsg {
 /// A command as it travels: the same intents as [`sim::Command`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cmd {
-    PlaceNode { x: u16, y: u16 },
-    Spawn { kind: u8, x: u16, y: u16 },
+    PlaceNode {
+        x: u16,
+        y: u16,
+    },
+    Spawn {
+        kind: u8,
+        x: u16,
+        y: u16,
+    },
+    /// Set or clear the standing focus point for one drone kind.
+    Focus {
+        kind: u8,
+        at: Option<(u16, u16)>,
+    },
 }
 
 impl Cmd {
@@ -61,6 +73,10 @@ impl Cmd {
                 kind: kind_from(kind)?,
                 at: cell(x, y),
             },
+            Cmd::Focus { kind, at } => Command::Focus {
+                kind: kind_from(kind)?,
+                at: at.map(|(x, y)| pt(x, y)),
+            },
         })
     }
     pub fn from_sim(c: Command) -> Cmd {
@@ -70,6 +86,10 @@ impl Cmd {
                 kind: kind_to(kind),
                 x: at.x,
                 y: at.y,
+            },
+            Command::Focus { kind, at } => Cmd::Focus {
+                kind: kind_to(kind),
+                at: at.map(|p| (p.x, p.y)),
             },
         }
     }
@@ -222,6 +242,8 @@ pub struct PlayerView {
     pub cells_owned: u32,
     pub shards: u32,
     pub core: (u16, u16),
+    /// Standing focus points by drone kind (see [`sim::Command::Focus`]).
+    pub focus: [Option<(u16, u16)>; 3],
 }
 
 /// What happened, for effects and alerts. Mirrors [`sim::Event`].
@@ -396,6 +418,7 @@ fn player_views(w: &World) -> Vec<PlayerView> {
             cells_owned: p.cells_owned,
             shards: p.shards,
             core: (p.core.x, p.core.y),
+            focus: p.focus.map(|f| f.map(|q| (q.x, q.y))),
         })
         .collect()
 }

@@ -20,6 +20,7 @@ Status: early prototype. Working so far:
 ```sh
 cargo run --release --bin nodewright                       # the main menu
 cargo run --release --bin nodewright -- --ai 3 --size 32   # straight into a four-player free-for-all
+cargo run --release --bin nodewright -- --ai 1 --level hard   # one Hard AI (easy, normal, hard)
 cargo run --release --bin nodewright -- --host --humans 2 --ai 2   # host on the LAN
 cargo run --release --bin nodewright -- --join 192.168.1.20 [--fp HEX]
 cargo run --release --bin nodewright -- --find             # join the first open LAN game
@@ -33,6 +34,10 @@ In a match, Esc (with no tool held), Start or the Menu button opens the
 match menu.
 
 Playing: 1 node, 2 rigger, 3 lancer, 4 sapper, Esc or right-click to cancel.
+With a drone tool, click your territory to launch one, or click elsewhere
+(Shift-click anywhere) to give all drones of that kind a standing order:
+sappers drain rival nodes near there, lancers guard it, riggers mend near it
+first. X (gamepad X) cancels the order.
 Hold the button with the node tool to lay a chain. Wheel zooms (the view tilts
 down to a map as you pull out), Q/E or the horizontal wheel rotates, WASD or
 middle-drag pans, Tab toggles the overview. A gamepad's right stick zooms and
@@ -56,6 +61,7 @@ Other tools:
 cargo test                       # rules, protocol, networking and client tests
 cargo run --release --bin simrun -- --size 12 --players 2 --seed 3
 cargo run --release --bin balance -- --seeds 256 --rotate all   # AI-vs-AI stats, see docs/balance.md
+cargo run --release --bin balance -- --size 16 --rotate all --ai hard,normal   # AI levels head to head
 cargo run --release --bin nodewright-server -- --humans 2 --ai 2  # headless LAN host
 cargo test -p net --test discovery -- --ignored                   # mDNS check (needs multicast)
 ```

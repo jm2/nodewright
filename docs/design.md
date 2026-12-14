@@ -112,6 +112,15 @@ around claims cell by cell.)
   edge with both endpoints holding the same player's (or team's) powered
   nodes, become claimed. Rival-owned cells inside keep their owner (open
   question 6 in the original).
+- **Standing orders** (built 2026-12-14): each drone kind can have a focus
+  point, set for all drones of that kind at once and kept for new ones.
+  Sappers drain the reachable rival nodes nearest it, riggers mend the
+  nodes nearest it first, and lancers guard it: they fight rival drones
+  within `guard_cells` (4) of it and otherwise wait there. Without an order,
+  drones pick the nearest work themselves. Orders are free. In the client,
+  with a drone tool held, clicking outside your territory (or Shift-clicking
+  anywhere) gives the order, and X or clicking it again takes it back. Direct
+  steering of single drones isn't built.
 - A sapped node goes **dark** (inactive, but still owned). After a
   ruleset-defined timeout it becomes neutral.
 - Shards spawn on a timer on neutral cells (later, map-defined points) and are
@@ -309,11 +318,13 @@ Budgets to validate with prototypes:
   - defend: lancers near threatened nodes;
   - raid: sappers at the weakest rival loop or core;
   - collect shards.
-- **Personalities:** weight presets (builder, raider, turtle, opportunist), so
-  matches feel different.
-- **Difficulty:** reaction delay, commands per minute and how much planning
-  lookahead the AI gets, never economic bonuses, except an optional
-  "handicap" slider that is shown in the lobby.
+- **Personalities:** weight presets (built: balanced, builder, raider,
+  turtle), so matches feel different. A table of AIs gets a mix.
+- **Difficulty:** reaction delay, commands per minute and how well it
+  decides, never economic bonuses, except an optional "handicap" slider that
+  is shown in the lobby (not built). Built: Easy, Normal and Hard; what each
+  does and how they measure against each other is in
+  [balance.md](balance.md).
 - **Scripted AI for tests:** deterministic, seed-driven bots used in
   rules tests and the determinism check.
 

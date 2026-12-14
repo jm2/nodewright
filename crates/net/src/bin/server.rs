@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! nodewright-server [--port P] [--humans N] [--ai N] [--size S] [--seed X] [--snapshot-hz HZ]
+//! nodewright-server [--port P] [--humans N] [--ai N] [--level easy|normal|hard]
+//!                   [--size S] [--seed X] [--snapshot-hz HZ]
+//!
+//! AI seats play at `--level` (default normal), each with a style picked
+//! from the seed.
 //!                   [--name NAME] [--no-advertise] [--start-delay MS]
 //!
 //! A headless host. It runs the same server library a hosting client
@@ -16,6 +20,7 @@ fn main() {
         ..ServerConfig::default()
     };
     let (mut port, mut humans, mut ais) = (net::DEFAULT_PORT, 2usize, 0usize);
+    let mut level = ai::Level::Normal;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -25,6 +30,12 @@ fn main() {
             "--port" => port = v.parse().expect("port"),
             "--humans" => humans = v.parse().expect("humans"),
             "--ai" => ais = v.parse().expect("ai"),
+            "--level" => {
+                level = ai::Level::ALL
+                    .into_iter()
+                    .find(|l| l.name().eq_ignore_ascii_case(&v))
+                    .expect("level: easy, normal or hard")
+            }
             "--size" => {
                 cfg.w = v.parse().expect("size");
                 cfg.h = cfg.w;
@@ -42,7 +53,7 @@ fn main() {
         i += used;
     }
     cfg.seats = std::iter::repeat_n(SeatKind::Human, humans)
-        .chain(std::iter::repeat_n(SeatKind::Ai, ais))
+        .chain(ai::Profile::mixed(level, cfg.seed, ais).map(SeatKind::Ai))
         .collect();
     cfg.bind = Some(std::net::SocketAddr::from(([0, 0, 0, 0], port)));
     let server = net::start(cfg.clone()).unwrap_or_else(|e| {

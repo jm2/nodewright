@@ -48,7 +48,11 @@ impl Demo {
     fn warm(rules: sim::Ruleset, size: u16, players: u16, seed: u64, warmup_secs: u32) -> Demo {
         let starts = sim::maps::ring_starts(size, size, players, rules.core_size);
         let mut world = World::new(rules, size, size, seed, &starts);
-        let mut ais: Vec<ai::Expander> = (0..players).map(|p| ai::Expander::new(p, seed)).collect();
+        let mut ais: Vec<ai::Expander> =
+            ai::Profile::mixed(ai::Level::Normal, seed, players.into())
+                .enumerate()
+                .map(|(p, prof)| ai::Expander::with(p as PlayerId, seed, prof))
+                .collect();
         let ticks = warmup_secs * world.rules.tick_hz;
         for _ in 0..ticks {
             Demo::step(&mut world, &mut ais);
@@ -84,6 +88,8 @@ pub struct Options {
     pub autoplay: bool,
     /// How the match is won (for games this client hosts).
     pub win: sim::WinRules,
+    /// How well the AI seats play (for games this client hosts).
+    pub level: ai::Level,
 }
 
 impl Options {
@@ -100,6 +106,7 @@ impl Options {
             snapshot_hz: 30,
             autoplay: false,
             win: sim::WinRules::ENDLESS,
+            level: ai::Level::Normal,
         }
     }
 
@@ -197,7 +204,7 @@ impl Session {
             seed: opts.seed,
             snapshot_hz: opts.snapshot_hz,
             seats: std::iter::repeat_n(SeatKind::Human, humans.max(1))
-                .chain(std::iter::repeat_n(SeatKind::Ai, ais))
+                .chain(ai::Profile::mixed(opts.level, opts.seed, ais).map(SeatKind::Ai))
                 .collect(),
             bind,
             advertise: bind.is_some(),

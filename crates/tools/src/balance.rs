@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! balance [--size N] [--players P] [--seeds K] [--seed0 S] [--secs T] [--rotate all|R] [--threads J]
 //!         [--mode last|dominion|timed|endless] [--dominion PERMILLE[:SECS]] [--limit SECS]
-//!         [--stall SECS[:SUDDEN_SECS]]
+//!         [--stall SECS[:SUDDEN_SECS]] [--ai PROFILE[,PROFILE...]]
+//!
+//! `--ai` gives each player id an AI profile in turn, such as
+//! `--ai hard,easy` or `--ai normal-raider,normal-turtle` (default: normal).
+//! With `--rotate all`, the win rates by player id are then win rates by
+//! profile.
 //!
 //! `--mode` picks a preset from `sim::WinRules`; the other win flags then
 //! adjust it. `--stall 0` turns the stalemate breaker off.
@@ -29,6 +34,7 @@ struct Opts {
     rotations: Vec<u16>,
     threads: usize,
     rules: sim::Ruleset,
+    ais: Vec<ai::Profile>,
 }
 
 /// What one match tells us.
@@ -54,6 +60,7 @@ fn parse() -> Opts {
         rotations: vec![0],
         threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
         rules: sim::Ruleset::default(),
+        ais: vec![ai::Profile::default()],
     };
     let mut rotate_all = false;
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -90,6 +97,12 @@ fn parse() -> Opts {
                 o.rules.win.stall_ms = st.parse::<u32>().expect("stall secs") * 1000;
                 o.rules.win.sudden_death_ms = sd * 1000;
             }
+            "--ai" => {
+                o.ais = v
+                    .split(',')
+                    .map(|p| ai::Profile::parse(p).unwrap_or_else(|| panic!("unknown AI {p}")))
+                    .collect()
+            }
             "--rotate" if v == "all" => rotate_all = true,
             "--rotate" => o.rotations = vec![v.parse().expect("rotate")],
             a => panic!("unknown argument {a}"),
@@ -112,16 +125,26 @@ fn play(o: &Opts, seed: u64, rotation: u16) -> Outcome {
         .collect();
     let mut shares: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut sudden_at = None;
-    let world = ai::run_match_on(rules, o.size, o.size, &starts, seed, o.secs * hz, |w| {
-        if sudden_at.is_none() && w.sudden_death_end().is_some() {
-            sudden_at = Some(w.tick / hz);
-        }
-        if w.tick % hz == 0 {
-            for (p, s) in shares.iter_mut().enumerate() {
-                s.push(w.share_permille(p as u16) as u16);
+    let profiles: Vec<ai::Profile> = (0..n).map(|i| o.ais[i % o.ais.len()]).collect();
+    let world = ai::run_match_with(
+        rules,
+        o.size,
+        o.size,
+        &starts,
+        &profiles,
+        seed,
+        o.secs * hz,
+        |w| {
+            if sudden_at.is_none() && w.sudden_death_end().is_some() {
+                sudden_at = Some(w.tick / hz);
             }
-        }
-    });
+            if w.tick % hz == 0 {
+                for (p, s) in shares.iter_mut().enumerate() {
+                    s.push(w.share_permille(p as u16) as u16);
+                }
+            }
+        },
+    );
     Outcome {
         rotation,
         winner: world.winner(),
@@ -253,9 +276,10 @@ fn main() {
             })
             .count();
         println!(
-            "  {k:>4}   {by_id:>4} {}   {by_start:>4} {}",
+            "  {k:>4}   {by_id:>4} {}   {by_start:>4} {}   {}",
             pct(by_id, decided.len()),
-            pct(by_start, decided.len())
+            pct(by_start, decided.len()),
+            o.ais[k % o.ais.len()].name()
         );
     }
 

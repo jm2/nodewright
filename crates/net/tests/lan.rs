@@ -174,7 +174,7 @@ fn two_clients_play_over_quic_on_loopback() {
 
 #[test]
 fn full_games_and_wrong_certificates_are_refused() {
-    let server = host(vec![SeatKind::Human, SeatKind::Ai]);
+    let server = host(vec![SeatKind::Human, SeatKind::AI]);
     let addr = server.addr.unwrap();
     let mut a = Client::remote(addr, server.fingerprint, "Ada");
     assert!(wait(&mut [&mut a], 10, |c| c[0].you.is_some()));

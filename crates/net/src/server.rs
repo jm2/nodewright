@@ -66,7 +66,19 @@ pub(crate) enum Inbound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeatKind {
     Human,
-    Ai,
+    Ai(ai::Profile),
+}
+
+impl SeatKind {
+    /// An AI seat with the default profile.
+    pub const AI: SeatKind = SeatKind::Ai(ai::Profile {
+        level: ai::Level::Normal,
+        style: ai::Style::Balanced,
+    });
+
+    pub fn is_ai(self) -> bool {
+        matches!(self, SeatKind::Ai(_))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +112,7 @@ impl Default for ServerConfig {
             seed: 1,
             rules: Ruleset::default(),
             snapshot_hz: 30,
-            seats: vec![SeatKind::Human, SeatKind::Ai],
+            seats: vec![SeatKind::Human, SeatKind::AI],
             bind: None,
             advertise: false,
             reserved_seats: 0,
@@ -302,9 +314,9 @@ impl Game {
         let mut ais = Vec::new();
         let mut seats = Vec::new();
         for (i, k) in cfg.seats.iter().enumerate() {
-            let ai = *k == SeatKind::Ai;
-            if ai {
-                ais.push(ai::Expander::new(i as PlayerId, cfg.seed));
+            let ai = k.is_ai();
+            if let SeatKind::Ai(profile) = *k {
+                ais.push(ai::Expander::with(i as PlayerId, cfg.seed, profile));
             }
             seats.push(Seat {
                 kind: *k,
@@ -546,7 +558,7 @@ impl Game {
                 .iter()
                 .map(|s| SeatView {
                     name: s.name.clone(),
-                    ai: s.kind == SeatKind::Ai,
+                    ai: s.kind.is_ai(),
                     taken: s.taken,
                 })
                 .collect(),

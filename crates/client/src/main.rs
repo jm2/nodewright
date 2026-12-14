@@ -45,7 +45,7 @@ use settings::Settings;
 
 const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
                   [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
-                  [--mode last|dominion|timed|endless]
+                  [--mode last|dominion|timed|endless] [--level easy|normal|hard]
                   [--no-vsync] [--no-shadows] [--no-bloom] [--autoplay]
                   [--screenshot PATH --after SECS [--res WxH] [--view X,Y,ZOOM,YAW]
                    [--cursor PX,PY] [--tool 0-4] [--menu [--page NAME]]]
@@ -85,6 +85,7 @@ fn parse() -> Result<Cli, String> {
     let mut size = 24u16;
     let mut seed = 0u64;
     let mut win = sim::WinRules::default();
+    let mut level = settings.level;
     let mut autoplay = false;
     let mut direct = false;
     let mut force_menu = false;
@@ -113,6 +114,13 @@ fn parse() -> Result<Cli, String> {
         match a.as_str() {
             "--ai" => ais = num(args.next(), "--ai")?,
             "--humans" => humans = num(args.next(), "--humans")?,
+            "--level" => {
+                let v = args.next().unwrap_or_default();
+                level = ai::Level::ALL
+                    .into_iter()
+                    .find(|l| l.name().eq_ignore_ascii_case(&v))
+                    .ok_or("--level needs easy, normal or hard")?;
+            }
             "--mode" => {
                 win = match args.next().as_deref() {
                     Some("last") => sim::WinRules::LAST_STANDING,
@@ -222,6 +230,7 @@ fn parse() -> Result<Cli, String> {
             snapshot_hz: 30,
             autoplay: autoplay || shot.is_some(),
             win,
+            level,
         }
     } else {
         Options::backdrop(seed)
@@ -324,6 +333,7 @@ fn main() -> ExitCode {
                 input::pick_and_act.run_if(menu::playing),
                 input::show_ghost,
                 scene::sync_drones,
+                scene::sync_orders,
                 scene::animate,
             )
                 .chain(),
@@ -333,6 +343,7 @@ fn main() -> ExitCode {
             (
                 hud::show,
                 hud::update.run_if(menu::in_game),
+                hud::show_orders.run_if(menu::in_game),
                 hud::recolour_swatches,
                 menu::build,
                 menu::refresh,

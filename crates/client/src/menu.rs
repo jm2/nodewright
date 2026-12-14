@@ -77,6 +77,7 @@ enum Item {
     Opponents,
     Board,
     Victory,
+    Difficulty,
     Humans,
     AiSeats,
     Name,
@@ -107,7 +108,7 @@ impl Item {
     fn kind(self) -> Kind {
         use Item::*;
         match self {
-            Opponents | Board | Victory | Humans | AiSeats => Kind::Stepper,
+            Opponents | Board | Victory | Difficulty | Humans | AiSeats => Kind::Stepper,
             Shadows | Bloom | Vsync | Fullscreen => Kind::Toggle,
             Name | Address => Kind::Field,
             _ => Kind::Action,
@@ -209,8 +210,8 @@ fn items(page: Page, m: &Menu) -> Vec<Item> {
     use Item::*;
     match page {
         Page::Main => vec![Skirmish, Host, Join, Settings, Quit],
-        Page::Skirmish => vec![Opponents, Board, Victory, StartSkirmish, Back],
-        Page::Host => vec![Humans, AiSeats, Board, Victory, StartHost, Back],
+        Page::Skirmish => vec![Opponents, Difficulty, Board, Victory, StartSkirmish, Back],
+        Page::Host => vec![Humans, AiSeats, Difficulty, Board, Victory, StartHost, Back],
         Page::Join => (0..m.found.len())
             .map(Found)
             .chain([Address, JoinAddress, Back])
@@ -238,6 +239,7 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
         Opponents => "AI opponents".into(),
         Board => "Board".into(),
         Victory => "Victory".into(),
+        Difficulty => "AI difficulty".into(),
         Humans => "Players".into(),
         AiSeats => "AI players".into(),
         Name => "Your name".into(),
@@ -284,6 +286,7 @@ fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Opti
         Item::Opponents => s.opponents.to_string(),
         Item::Board => format!("{0} x {0}", s.size),
         Item::Victory => s.victory.name().into(),
+        Item::Difficulty => s.level.name().into(),
         Item::Humans => s.humans.to_string(),
         Item::AiSeats => s.host_ais.to_string(),
         Item::Shadows => on(s.shadows),
@@ -312,6 +315,13 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
         Opponents => "How many AI players you face.".into(),
         Board => "Board size in cells. Bigger boards suit more players.".into(),
         Victory => s.victory.describe(),
+        Difficulty => match s.level {
+            ai::Level::Easy => "Slow to react, and spends on impulse.",
+            ai::Level::Normal => "Keeps up with you in drones and saves for what it needs.",
+            ai::Level::Hard => "Quick, and shores up its defences as soon as you attack.",
+        }
+        .to_string()
+            + " Each AI also has its own style: builder, raider, turtle or balanced.",
         Humans => "Human seats, including yours. The match starts when they are all filled.".into(),
         AiSeats => "Extra seats played by the AI.".into(),
         Name if m.editing => "Type your name, then press Enter.".into(),
@@ -1059,6 +1069,11 @@ pub fn act(
                 let i = BOARD_SIZES.iter().position(|&b| b == s.size).unwrap_or(3);
                 s.size = BOARD_SIZES[step(i, d, 0, BOARD_SIZES.len() - 1)];
             }
+            Item::Difficulty => {
+                let all = ai::Level::ALL;
+                let i = all.iter().position(|&l| l == s.level).unwrap_or(1);
+                s.level = all[step(i, d, 0, all.len() - 1)];
+            }
             Item::Victory => {
                 let all = Victory::ALL;
                 let i = all.iter().position(|&v| v == s.victory).unwrap_or(0);
@@ -1079,6 +1094,7 @@ pub fn act(
                     snapshot_hz: 30,
                     autoplay: false,
                     win: s.victory.rules(),
+                    level: s.level,
                 };
                 start(&mut menu, &mut switch, opts);
             }
@@ -1095,6 +1111,7 @@ pub fn act(
                     snapshot_hz: 30,
                     autoplay: false,
                     win: s.victory.rules(),
+                    level: s.level,
                 };
                 start(&mut menu, &mut switch, opts);
             }
@@ -1152,6 +1169,7 @@ fn join_options(s: &Settings, mode: Mode) -> Options {
         snapshot_hz: 30,
         autoplay: false,
         win: s.victory.rules(),
+        level: s.level,
     }
 }
 

@@ -38,6 +38,10 @@ pub struct Pointer {
     pub at: Option<Vec2>,
     pub target: Option<(u16, u16)>,
     pub verdict: Option<Result<(), Reject>>,
+    /// With a drone tool away from your territory (or with Shift held), a
+    /// click gives that kind a standing order instead of launching one:
+    /// focus on this lattice point, or `None` to clear the order.
+    pub order: Option<(DroneKind, Option<(u16, u16)>)>,
     /// The last lattice point a drag placed a node on.
     dragged: Option<(u16, u16)>,
     /// Gamepad acts at the screen centre until the mouse moves again.
@@ -73,6 +77,17 @@ fn command(tool: Tool, (x, y): (u16, u16)) -> Option<Cmd> {
             x,
             y,
         }),
+    }
+}
+
+fn order_text(kind: DroneKind, set: bool) -> &'static str {
+    match (kind, set) {
+        (DroneKind::Rigger, true) => "Riggers will mend nodes near here first.",
+        (DroneKind::Lancer, true) => "Lancers will guard here.",
+        (DroneKind::Sapper, true) => "Sappers will drain rival nodes near here.",
+        (DroneKind::Rigger, false) => "Riggers pick their own work again.",
+        (DroneKind::Lancer, false) => "Lancers hunt freely again.",
+        (DroneKind::Sapper, false) => "Sappers pick their own targets again.",
     }
 }
 
@@ -121,6 +136,7 @@ pub fn pick_and_act(
         ptr.tool = Tool::Select;
     }
     let mut pad_act = false;
+    let mut clear = keys.just_pressed(KeyCode::KeyX);
     for g in &gamepads {
         let idx = Tool::TRAY.iter().position(|t| t.0 == ptr.tool).unwrap_or(0);
         if g.just_pressed(GamepadButton::RightTrigger) {
@@ -137,6 +153,9 @@ pub fn pick_and_act(
         if g.just_pressed(GamepadButton::South) {
             pad_act = true;
             ptr.pad = true;
+        }
+        if g.just_pressed(GamepadButton::West) {
+            clear = true;
         }
     }
     if motion.delta != Vec2::ZERO {
@@ -170,8 +189,33 @@ pub fn pick_and_act(
                 .then_some((x as u16, y as u16))
         }
     });
-    ptr.verdict = match (ptr.target.and_then(|t| command(ptr.tool, t)), &pv.world) {
-        (Some(c), Some(world)) => c.to_sim().map(|c: Command| world.check(me, c)),
+    // Orders: away from your own territory, or anywhere with Shift.
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let current = |k: DroneKind| {
+        m.players
+            .get(usize::from(me))
+            .and_then(|p| p.focus[k.index()])
+    };
+    ptr.order = match (ptr.tool, ptr.at, ptr.target) {
+        (Tool::Drone(k), Some(p), Some((cx, cy))) if shift || m.owner(cx, cy) != Some(me) => {
+            let q = (
+                p.x.round().clamp(0.0, f32::from(w)) as u16,
+                p.y.round().clamp(0.0, f32::from(h)) as u16,
+            );
+            // Clicking on the order you already gave takes it back.
+            let again =
+                current(k).is_some_and(|(fx, fy)| fx.abs_diff(q.0) <= 1 && fy.abs_diff(q.1) <= 1);
+            Some((k, (!again).then_some(q)))
+        }
+        _ => None,
+    };
+    ptr.verdict = match (
+        ptr.order,
+        ptr.target.and_then(|t| command(ptr.tool, t)),
+        &pv.world,
+    ) {
+        (Some(_), _, _) => Some(Ok(())),
+        (None, Some(c), Some(world)) => c.to_sim().map(|c: Command| world.check(me, c)),
         _ => None,
     };
 
@@ -182,6 +226,19 @@ pub fn pick_and_act(
     }
     let now = time.elapsed_secs_f64();
     let click = buttons.just_pressed(MouseButton::Left) || pad_act;
+    let order = match (ptr.order, ptr.tool) {
+        (Some(o), _) if click => Some(o),
+        (_, Tool::Drone(k)) if clear && current(k).is_some() => Some((k, None)),
+        _ => None,
+    };
+    if let Some((k, at)) = order {
+        s.send(Cmd::Focus {
+            kind: proto::kind_to(k),
+            at,
+        });
+        s.toast(now, order_text(k, at.is_some()), false);
+        return;
+    }
     // Holding the button with the node tool draws a chain of nodes.
     let drag =
         ptr.tool == Tool::Node && buttons.pressed(MouseButton::Left) && ptr.dragged != ptr.target;
@@ -212,6 +269,7 @@ pub struct GhostKit {
     bad: Handle<StandardMaterial>,
     point: Handle<Mesh>,
     cell: Handle<Mesh>,
+    ring: Handle<Mesh>,
 }
 
 pub fn setup_ghost(
@@ -233,6 +291,7 @@ pub fn setup_ghost(
         bad: add(&mut mats, palette::DANGER),
         point: meshes.add(Cylinder::new(0.13, 0.5).mesh().resolution(6).build()),
         cell: meshes.add(Cuboid::new(0.9, 0.04, 0.9)),
+        ring: meshes.add(Torus::new(0.32, 0.42)),
     };
     commands.spawn((
         Ghost,
@@ -269,7 +328,15 @@ pub fn show_ghost(
     let ok = !matches!(ptr.verdict, Some(Err(_)));
     mat.0 = if ok { kit.ok.clone() } else { kit.bad.clone() };
     let (fx, fy) = (f32::from(x), f32::from(y));
-    if ptr.tool == Tool::Node {
+    if let Some((_, at)) = ptr.order {
+        // An order: a ring on the lattice point (red when it would clear one).
+        let (px, py) = at.map_or((fx, fy), |(a, b)| (f32::from(a), f32::from(b)));
+        mesh.0 = kit.ring.clone();
+        if at.is_none() {
+            mat.0 = kit.bad.clone();
+        }
+        *tf = Transform::from_xyz(px, 0.05, py);
+    } else if ptr.tool == Tool::Node {
         mesh.0 = kit.point.clone();
         *tf = Transform::from_xyz(fx, 0.25, fy);
     } else {

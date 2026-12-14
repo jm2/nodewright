@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 
-use crate::geom::{Cell, PlayerId, Point, Pos, cell, pt};
+use crate::geom::{Cell, PlayerId, Point, Pos, UNIT, cell, pt};
 use crate::hash::Fnv64;
 use crate::rng::Pcg32;
 use crate::ruleset::{DroneKind, Ruleset};
@@ -49,12 +49,18 @@ pub struct Player {
     pub cells_owned: u32,
     /// Shards collected by claiming the cells they lay on.
     pub shards: u32,
+    /// Standing orders: a focus point per drone kind ([`DroneKind::index`]).
+    /// Riggers mend and sappers drain the nodes nearest it first; lancers
+    /// guard it. `None` leaves drones to pick the nearest work themselves.
+    pub focus: [Option<Point>; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Node(Point),
     Drone(u32),
+    /// A lancer's guard post: wait here.
+    Post(Cell),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,8 +77,19 @@ pub struct Drone {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    PlaceNode { at: Point },
-    Spawn { kind: DroneKind, at: Cell },
+    PlaceNode {
+        at: Point,
+    },
+    Spawn {
+        kind: DroneKind,
+        at: Cell,
+    },
+    /// Set (or with `None` clear) the standing focus point for every drone
+    /// of `kind`, now and later.
+    Focus {
+        kind: DroneKind,
+        at: Option<Point>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +223,7 @@ impl World {
                 alive: true,
                 cells_owned: 0,
                 shards: 0,
+                focus: [None; 3],
             });
             for p in ring(c, cs) {
                 world.put_node(p, id, NodeState::Powered);
@@ -301,6 +319,11 @@ impl World {
     fn pidx(&self, p: Point) -> usize {
         usize::from(p.y) * (usize::from(self.w) + 1) + usize::from(p.x)
     }
+    fn cell_at(&self, i: usize) -> Cell {
+        let w = usize::from(self.w);
+        cell((i % w) as u16, (i / w) as u16)
+    }
+
     fn cidx(&self, c: Cell) -> usize {
         usize::from(c.y) * usize::from(self.w) + usize::from(c.x)
     }
@@ -401,6 +424,12 @@ impl World {
                 }
                 Ok(())
             }
+            Command::Focus { at, .. } => {
+                if at.is_some_and(|p| !self.point_in(p)) {
+                    return Err(Reject::OutOfBoard);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -435,6 +464,16 @@ impl World {
                     target: None,
                     path: Vec::new(),
                 });
+            }
+            Command::Focus { kind, at } => {
+                self.players[usize::from(who)].focus[kind.index()] = at;
+                // Everyone of that kind picks work again under the new order.
+                for d in &mut self.drones {
+                    if d.owner == who && d.kind == kind {
+                        d.target = None;
+                        d.path.clear();
+                    }
+                }
             }
         }
         Ok(())
@@ -661,13 +700,18 @@ impl World {
             let spec = self.rules.spec(d.kind).clone();
             let goal = match t {
                 Target::Node(p) => p.pos(),
+                Target::Post(c) => c.centre(),
                 Target::Drone(id) => self
                     .drones
                     .iter()
                     .find(|o| o.id == id)
                     .map_or(d.pos, |o| o.pos),
             };
-            let reach = i64::from(spec.reach);
+            // Work is done from reach; a post is stood on.
+            let reach = match t {
+                Target::Post(_) => 0,
+                _ => i64::from(spec.reach),
+            };
             if d.pos.dist2(goal) <= reach * reach {
                 match (d.kind, t) {
                     (DroneKind::Rigger, Target::Node(p)) => self.work_power(p),
@@ -689,7 +733,7 @@ impl World {
                 (None, Target::Node(p)) => {
                     p.pos().step_towards(d.pos.cell().centre(), spec.reach / 2)
                 }
-                (None, Target::Drone(_)) => goal,
+                (None, Target::Drone(_) | Target::Post(_)) => goal,
             };
             let step = self.rules.per_tick(i64::from(spec.speed), self.tick) as i32;
             let next = d.pos.step_towards(dest, step);
@@ -764,21 +808,31 @@ impl World {
                 _ => false,
             },
             Some(Target::Drone(id)) => self.drones.iter().any(|o| o.id == id && o.hp > 0),
+            // Lancers re-plan often anyway; a post stands until then.
+            Some(Target::Post(_)) => true,
         }
     }
 
-    /// The nearest target by walking distance, and the path to it. Nodes are
-    /// worked from any enterable cell touching their lattice point; ties go to
-    /// the lowest point, cell or id, so the choice is deterministic.
+    /// The drone's next target and the path to it.
+    ///
+    /// Without a focus order: the nearest work by walking distance. With one,
+    /// riggers and sappers take the workable node nearest the focus point
+    /// (walking distance only breaks ties), and lancers take the nearest
+    /// rival drone within [`Ruleset::guard_cells`] of it, or else wait on the
+    /// reachable cell nearest it. Nodes are worked from any enterable cell
+    /// touching their lattice point. Ties go to a per-drone hash, then the
+    /// lowest point, cell or id, so the choice is deterministic.
     fn plan(&self, d: &Drone) -> Option<(Target, Vec<Cell>)> {
         let flying = self.rules.spec(d.kind).flying;
         let dist = self.distances(d.pos.cell(), d.owner, flying);
+        let focus = self.players[usize::from(d.owner)].focus[d.kind.index()].map(Point::pos);
+        let near = |at: Pos| focus.map_or(0, |f| f.dist2(at));
         let (target, goal) = match d.kind {
             DroneKind::Rigger | DroneKind::Sapper => {
-                // Among equally near targets, pick by a per-drone hash rather
+                // Among equally good targets, pick by a per-drone hash rather
                 // than board order: board order would favour one direction,
                 // which gives some start positions a systematic edge.
-                let mut best: Option<(u32, u32, Point, Cell)> = None;
+                let mut best: Option<(i64, u32, u32, Point, Cell)> = None;
                 for (p, s) in self.nodes() {
                     let ok = match d.kind {
                         DroneKind::Rigger => s.owner == d.owner && s.state != NodeState::Powered,
@@ -791,25 +845,41 @@ impl World {
                     if !ok {
                         continue;
                     }
+                    let f = near(p.pos());
                     for c in self.cells_around(p) {
-                        let k = (dist[self.cidx(c)], tie_break(self.salt, d.id, p), p, c);
-                        if k.0 != u32::MAX && best.is_none_or(|b| k < b) {
+                        let k = (f, dist[self.cidx(c)], tie_break(self.salt, d.id, p), p, c);
+                        if k.1 != u32::MAX && best.is_none_or(|b| k < b) {
                             best = Some(k);
                         }
                     }
                 }
-                let (_, _, p, c) = best?;
+                let (_, _, _, p, c) = best?;
                 (Target::Node(p), c)
             }
             DroneKind::Lancer => {
-                let (_, id, c) = self
+                let guard = i64::from(self.rules.guard_cells) * i64::from(UNIT);
+                let prey = self
                     .drones
                     .iter()
                     .filter(|o| o.owner != d.owner && o.hp > 0)
+                    .filter(|o| focus.is_none_or(|f| f.dist2(o.pos) <= guard * guard))
                     .map(|o| (dist[self.cidx(o.pos.cell())], o.id, o.pos.cell()))
                     .filter(|k| k.0 != u32::MAX)
-                    .min()?;
-                (Target::Drone(id), c)
+                    .min();
+                match (prey, focus) {
+                    (Some((_, id, c)), _) => (Target::Drone(id), c),
+                    (None, None) => return None,
+                    (None, Some(f)) => {
+                        let (_, _, c) = (0..self.cells.len())
+                            .filter(|&i| dist[i] != u32::MAX)
+                            .map(|i| {
+                                let c = self.cell_at(i);
+                                (f.dist2(c.centre()), dist[i], c)
+                            })
+                            .min()?;
+                        (Target::Post(c), c)
+                    }
+                }
             }
         };
         // Walk back from the goal along decreasing distance.
@@ -1114,6 +1184,16 @@ impl World {
             h.i64(p.energy);
             h.i32(p.integrity);
             h.u8(u8::from(p.alive));
+            for f in p.focus {
+                match f {
+                    None => h.u8(0),
+                    Some(f) => {
+                        h.u8(1);
+                        h.u16(f.x);
+                        h.u16(f.y);
+                    }
+                }
+            }
         }
         for d in &self.drones {
             h.u32(d.id);
@@ -1137,6 +1217,11 @@ impl World {
                 Some(Target::Drone(id)) => {
                     h.u8(2);
                     h.u32(id);
+                }
+                Some(Target::Post(c)) => {
+                    h.u8(3);
+                    h.u16(c.x);
+                    h.u16(c.y);
                 }
             }
         }

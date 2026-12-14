@@ -71,6 +71,9 @@ pub struct Ruleset {
     pub shard_every_ms: u32,
     /// How often lancers re-plan their chase, in ms.
     pub lancer_replan_ms: u32,
+    /// Lancers with a focus point engage rival drones within this many cells
+    /// of it (and otherwise wait as close to it as they can get).
+    pub guard_cells: u32,
     /// How a match ends besides the last core standing.
     pub win: WinRules,
     pub drones: [DroneSpec; 3],
@@ -155,6 +158,7 @@ impl Default for Ruleset {
             shards_at_start: 6,
             shard_every_ms: 30_000,
             lancer_replan_ms: 500,
+            guard_cells: 4,
             win: WinRules::default(),
             drones: [
                 DroneSpec {
@@ -243,6 +247,7 @@ impl Ruleset {
             self.shards_at_start,
             self.shard_every_ms,
             self.lancer_replan_ms,
+            self.guard_cells,
             self.win.dominion_permille,
             self.win.dominion_hold_ms,
             self.win.time_limit_ms,

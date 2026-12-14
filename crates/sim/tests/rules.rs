@@ -572,3 +572,107 @@ fn a_stall_of_zero_never_starts_sudden_death() {
     run_secs(&mut w, 5);
     assert_eq!((w.stall_deadline(), w.sudden_death_end()), (None, None));
 }
+
+/// 16x16, three players: 0 at (1,1), a near rival 1 at (6,1) and a far rival
+/// 2 at (12,12).
+fn three() -> World {
+    let mut w = World::new(
+        Ruleset::default(),
+        16,
+        16,
+        5,
+        &[cell(1, 1), cell(6, 1), cell(12, 12)],
+    );
+    w.players[0].energy = 1_000_000;
+    w
+}
+
+fn target_owner(w: &World, id: u32) -> Option<u16> {
+    let d = w.drones.iter().find(|d| d.id == id)?;
+    match d.target? {
+        sim::world::Target::Node(p) => w.node(p).map(|n| n.owner),
+        _ => None,
+    }
+}
+
+#[test]
+fn sappers_go_for_the_nearest_node_unless_focused_elsewhere() {
+    let mut w = three();
+    let id = w.force_drone(0, DroneKind::Sapper, cell(1, 1));
+    w.step(&[]);
+    assert_eq!(target_owner(&w, id), Some(1), "unfocused: the near rival");
+
+    let order = Command::Focus {
+        kind: DroneKind::Sapper,
+        at: Some(pt(13, 13)),
+    };
+    w.step(&[(0, order)]);
+    assert_eq!(
+        w.players[0].focus[DroneKind::Sapper.index()],
+        Some(pt(13, 13))
+    );
+    assert_eq!(target_owner(&w, id), Some(2), "focused on the far core");
+
+    let clear = Command::Focus {
+        kind: DroneKind::Sapper,
+        at: None,
+    };
+    w.step(&[(0, clear)]);
+    assert_eq!(
+        target_owner(&w, id),
+        Some(1),
+        "cleared: back to the nearest"
+    );
+}
+
+#[test]
+fn focused_lancers_guard_their_post_and_only_fight_near_it() {
+    let mut w = three();
+    let prey = w.force_drone(1, DroneKind::Rigger, cell(8, 8));
+    let order = |at| Command::Focus {
+        kind: DroneKind::Lancer,
+        at: Some(at),
+    };
+    w.step(&[(0, order(pt(2, 12)))]);
+    let lancer = w.force_drone(0, DroneKind::Lancer, cell(2, 2));
+    run_secs(&mut w, 30);
+    let at = w.drones.iter().find(|d| d.id == lancer).unwrap().pos;
+    assert!(
+        at.dist2(pt(2, 12).pos()) <= 1024 * 1024,
+        "waits at its post: {at:?}"
+    );
+    assert!(
+        w.drones.iter().any(|d| d.id == prey),
+        "ignores a rival far from it"
+    );
+
+    // Move the post next to the rival: now it's fair game.
+    w.step(&[(0, order(pt(8, 10)))]);
+    run_secs(&mut w, 30);
+    assert!(
+        !w.drones.iter().any(|d| d.id == prey),
+        "engages near its post"
+    );
+}
+
+#[test]
+fn focus_points_must_be_on_the_board_and_cost_nothing() {
+    let mut w = three();
+    let off = Command::Focus {
+        kind: DroneKind::Rigger,
+        at: Some(pt(17, 3)),
+    };
+    assert_eq!(w.check(0, off), Err(Reject::OutOfBoard));
+    let on = Command::Focus {
+        kind: DroneKind::Rigger,
+        at: Some(pt(16, 16)),
+    };
+    let before = w.players[0].energy;
+    w.apply(0, on).unwrap();
+    assert_eq!(w.players[0].energy, before);
+    assert_ne!(
+        three().state_hash(),
+        w.state_hash(),
+        "orders are game state"
+    );
+}

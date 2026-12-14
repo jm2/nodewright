@@ -429,6 +429,79 @@ pub fn build_board(
         NotShadowCaster,
         OnBoard,
     ));
+
+    // Markers for your standing orders, one per drone kind, shown when set.
+    let colour = palette::team(s.you().unwrap_or(0));
+    let mark = mats.add(StandardMaterial {
+        base_color: colour.with_alpha(0.6),
+        emissive: palette::glow(colour, 4.0),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let guard = s.rules().guard_cells as f32;
+    for kind in 0..3 {
+        // Riggers: a small ring. Lancers: a ring the size of the area they
+        // guard. Sappers: a ring with a tall beacon, visible from afar.
+        let (r, beam) = match kind {
+            0 => (0.3, 0.5),
+            1 => (guard, 0.9),
+            _ => (0.45, 2.0),
+        };
+        commands
+            .spawn((
+                Transform::default(),
+                Visibility::Hidden,
+                OrderMark(kind),
+                OnBoard,
+            ))
+            .with_children(|c| {
+                c.spawn((
+                    Mesh3d(meshes.add(Torus::new(r - 0.035, r + 0.035))),
+                    MeshMaterial3d(mark.clone()),
+                    Transform::from_xyz(0.0, 0.03, 0.0),
+                    NotShadowCaster,
+                ));
+                c.spawn((
+                    Mesh3d(meshes.add(Cylinder::new(0.03, beam))),
+                    MeshMaterial3d(mark.clone()),
+                    Transform::from_xyz(0.0, beam / 2.0, 0.0),
+                    NotShadowCaster,
+                ));
+            });
+    }
+}
+
+/// Marks where one of your standing orders points (by drone kind index).
+#[derive(Component)]
+pub struct OrderMark(usize);
+
+/// Show your standing orders where they point.
+pub fn sync_orders(
+    s: Res<Session>,
+    screen: Res<Screen>,
+    mut q: Query<(&OrderMark, &mut Transform, &mut Visibility)>,
+) {
+    // The menu's backdrop match is all AI: no orders of yours to show.
+    let focus = s
+        .mirror
+        .as_ref()
+        .filter(|_| *screen == Screen::Game)
+        .zip(s.you())
+        .and_then(|(m, me)| m.players.get(usize::from(me)))
+        .map_or([None; 3], |p| p.focus);
+    for (mark, mut tf, mut vis) in &mut q {
+        let want = match focus[mark.0] {
+            Some((x, y)) => {
+                tf.translation = Vec3::new(f32::from(x), 0.0, f32::from(y));
+                Visibility::Inherited
+            }
+            None => Visibility::Hidden,
+        };
+        if *vis != want {
+            *vis = want;
+        }
+    }
 }
 
 /// Flat quads along `lines` (in board units), `width` wide, at height `y`.

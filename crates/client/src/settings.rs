@@ -102,6 +102,8 @@ pub struct Settings {
     /// Board edge in cells (skirmish and hosting).
     pub size: u16,
     pub victory: Victory,
+    /// How well AI players play (skirmish and hosting).
+    pub level: ai::Level,
     /// Hosting: human seats (including this player) and AI seats.
     pub humans: usize,
     pub host_ais: usize,
@@ -128,6 +130,7 @@ impl Default for Settings {
             opponents: 3,
             size: 24,
             victory: Victory::LastStanding,
+            level: ai::Level::Normal,
             humans: 2,
             host_ais: 0,
             address: String::new(),
@@ -194,6 +197,12 @@ impl Settings {
                         .find(|m| m.key() == v)
                         .unwrap_or(s.victory)
                 }
+                "difficulty" => {
+                    s.level = ai::Level::ALL
+                        .into_iter()
+                        .find(|l| l.name().eq_ignore_ascii_case(v))
+                        .unwrap_or(s.level)
+                }
                 "humans" => s.humans = v.parse().unwrap_or(s.humans).clamp(2, 16),
                 "host_ais" => s.host_ais = v.parse().unwrap_or(s.host_ais).min(14),
                 "address" => s.address = v.chars().take(64).collect(),
@@ -205,7 +214,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "# Nodewright settings\nname = {}\nshadows = {}\nbloom = {}\nvsync = {}\nfullscreen = {}\nopponents = {}\nsize = {}\nvictory = {}\nhumans = {}\nhost_ais = {}\naddress = {}\n",
+            "# Nodewright settings\nname = {}\nshadows = {}\nbloom = {}\nvsync = {}\nfullscreen = {}\nopponents = {}\nsize = {}\nvictory = {}\ndifficulty = {}\nhumans = {}\nhost_ais = {}\naddress = {}\n",
             self.name,
             self.shadows,
             self.bloom,
@@ -214,6 +223,7 @@ impl Settings {
             self.opponents,
             self.size,
             self.victory.key(),
+            self.level.name().to_ascii_lowercase(),
             self.humans,
             self.host_ais,
             self.address
@@ -249,6 +259,7 @@ mod tests {
             opponents: 7,
             size: 48,
             victory: Victory::Dominion,
+            level: ai::Level::Hard,
             humans: 4,
             host_ais: 2,
             address: "192.168.1.20:47420".into(),

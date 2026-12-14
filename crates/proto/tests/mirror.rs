@@ -291,3 +291,30 @@ fn a_full_drone_datagram_fits_a_typical_mtu() {
     let n = encode(&f).len();
     assert!(n <= 1100, "{n} bytes");
 }
+
+#[test]
+fn orders_cross_the_wire_and_reach_the_mirror() {
+    use proto::{ClientMsg, Cmd};
+    for at in [Some(pt(5, 6)), None] {
+        let c = sim::Command::Focus {
+            kind: DroneKind::Sapper,
+            at,
+        };
+        let wire = Cmd::from_sim(c);
+        let bytes = encode(&ClientMsg::Command(wire));
+        let ClientMsg::Command(back) = decode(&bytes).unwrap() else {
+            panic!("not a command")
+        };
+        assert_eq!(back.to_sim(), Some(c));
+    }
+    let mut w = World::new(Ruleset::default(), 8, 8, 1, &[cell(1, 1), cell(5, 5)]);
+    let mut p = Publisher::new(&w);
+    let mut m = Mirror::new(w.w, w.h);
+    let order = sim::Command::Focus {
+        kind: DroneKind::Lancer,
+        at: Some(pt(4, 4)),
+    };
+    w.step(&[(1, order)]);
+    m.apply_delta(&p.delta(&w));
+    assert_eq!(m.players[1].focus, [None, Some((4, 4)), None]);
+}

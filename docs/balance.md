@@ -10,7 +10,9 @@ cargo run --release --bin balance -- --stall 120:180         # stall 2 min, sudd
 ```
 
 `--mode` picks a win preset (`last`, `dominion`, `timed`, `endless`); the
-other win flags adjust it.
+other win flags adjust it. `--ai hard,easy` gives the player ids AI
+profiles in turn (levels `easy`, `normal`, `hard`; styles `balanced`,
+`builder`, `raider`, `turtle`; for example `normal-raider`).
 
 `--rotate all` plays every seed once per rotation of the start positions.
 That separates an advantage tied to a player's id (processing order) from one
@@ -87,14 +89,75 @@ sixteen-player AI matches always reach sudden death, because the AI can't
 finish a core (below). The 0.3% left undecided in 1v1 were exact ties at the
 end of sudden death, which play on.
 
+## AI levels, styles and standing orders (2026-12-14)
+
+Players (and the AI, through the same command) can now give each drone kind
+a **standing order**: a focus point. Sappers drain the reachable rival nodes
+nearest it, riggers mend the nodes nearest it first, and lancers guard it
+(they fight rival drones within `guard_cells` = 4 of it and otherwise wait
+there). See design.md §5.
+
+The AI has three levels and four styles (`ai::Profile`). Levels change how
+it decides, never its income. Measured with `balance --ai` (1v1: 16×16, 128
+seeds × both starts; 4-player: 24×24, 32 seeds × 4 rotations, two seats per
+level):
+
+| Matchup | 1v1 | 4 players |
+|---|---|---|
+| Normal vs Easy | 83% | 72% |
+| Hard vs Normal | 70% | 64% |
+| Hard vs Easy | 77% | - |
+
+| Style (all Normal) | 1v1 vs Balanced | 4-player share of wins |
+|---|---|---|
+| Balanced | - | 21% |
+| Builder | 47% | 39% |
+| Raider | 53% | 20% |
+| Turtle | 59% | 21% |
+
+Builders do best in big free-for-alls, which sudden death decides on
+territory; that's left as their strength.
+
+What the experiments showed (each change measured head to head):
+
+- **Lancer numbers decide fights.** Whoever has more lancers wins the drone
+  war, and then even a few sappers break the loser's rings. Buying "the
+  first drone I'm short of that I can afford" fields lancers steadily and
+  beat a version that saved for sappers 99.6% of the time. Normal now keeps
+  one lancer more than its strongest rival (up to 12), buys sappers only
+  once it has that edge, and saves for what it chose. Easy keeps the
+  impulsive buying.
+- **Focus fire loses.** Sending every sapper at one rival's core, or at the
+  nearest edge of one rival, lost to letting sappers spread out (45% in
+  1v1, 23% of 4-player wins): the defender's riggers mend one gap at a
+  time, so several gaps at once are what break a ring. Posting lancers away
+  from home as escorts or guards was worse still: unordered lancers hunt the
+  nearest rival drone, which is already good defence, and without them the
+  riggers were picked off (43 riggers lost to 3 in one traced match).
+- **Where orders do help:** in sudden death (and for Raiders, all match in a
+  free-for-all) sappers press the territory leader; riggers go to the core's
+  ring first while the core is being drained; Hard adds two riggers while
+  its nodes are being sapped.
+- **Riggers drive territory.** Powering nodes is the expansion bottleneck,
+  so styles with fewer riggers fell far behind (Raider won 0% of 4-player
+  matches with three riggers). All styles now field about six.
+
+With every seat on Normal: 1v1 on 12×12 ends with a core falling in 79% of
+decided matches (82% with the previous AI), median 5:55. Four players on
+24×24 still always reach sudden death (median start 9:26, length 12:26).
+
 ## Open
 
-- **The 4-player stall is mostly the AI.** Its sappers spread over three
-  rivals instead of focusing one core, and riggers repair faster than
-  scattered damage lands. Next AI steps:
-  - focus fire on the weakest neighbour;
-  - escort sappers with lancers;
-  - prefer cutting a rival's largest loop.
+- **Four-player matches always go to sudden death.** This is the rules
+  more than the AI: riggers inside their own territory can't be reached by
+  ground lancers, and they re-power a node twice as fast as a sapper drains
+  it (1.5 s against 3 s). Sappers that slip through a gap are destroyed when
+  the ring closes again. Options for the owner, if knockouts should be
+  likelier in free-for-alls: lancers that strike across a border at drones
+  within reach (open question 7 in open-questions.md asks whether the
+  original allowed it); a slower repair of dark nodes than of new ones; or
+  the tier-2 and tier-3 drones in the roster (a ranged lancer, a flying
+  sapper), which are designed to break this.
 - Sudden death could change the rules as well as start a clock (for
   example, cores drain faster), to make knockouts likelier before it ends.
   Not done: the owner asked for territory to decide it.
