@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nodewright
+GenericName=Strategy game
+Comment=Wire the grid. Hold your ground.
+Exec=nodewright
+Icon=nodewright
+Terminal=false
+Categories=Game;StrategyGame;
+Keywords=strategy;grid;lattice;rts;lan;

@@ -12,6 +12,10 @@
 //! Every mode talks to an authoritative server (in-process for solo and
 //! host) through the same protocol (ADR 0004).
 
+// Release builds on Windows open no console window next to the game. Output
+// can still be redirected (`nodewright.exe --help > help.txt`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod camera;
 mod hud;
 mod input;

@@ -62,11 +62,13 @@ cargo test                       # rules, protocol, networking and client tests
 cargo run --release --bin simrun -- --size 12 --players 2 --seed 3
 cargo run --release --bin balance -- --seeds 256 --rotate all   # AI-vs-AI stats, see docs/balance.md
 cargo run --release --bin balance -- --size 16 --rotate all --ai hard,normal   # AI levels head to head
-cargo run --release --bin nodewright-server -- --humans 2 --ai 2  # headless LAN host
+cargo run --release --bin nodewright-server -- --humans 2 --ai 2 --level hard  # headless LAN host
 cargo test -p net --test discovery -- --ignored                   # mDNS check (needs multicast)
 ```
 
-Building the networking needs cmake and a C compiler (for aws-lc-rs).
+Building needs cmake and a C compiler (for the networking's TLS library),
+and on Linux the sound and gamepad headers. Platform notes, the Windows
+cross-build and release archives: [docs/building.md](docs/building.md).
 
 - Design: [docs/design.md](docs/design.md)
 - Decisions: [docs/decisions/](docs/decisions/README.md)

@@ -13,3 +13,6 @@
 .vscode/
 # Python
 __pycache__/
+
+# Release archives (scripts/package.sh)
+/dist/

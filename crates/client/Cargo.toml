@@ -17,6 +17,9 @@ ai = { path = "../ai" }
 proto = { path = "../proto" }
 net = { path = "../net" }
 
+[build-dependencies]
+embed-resource = "3"
+
 # Rendering code is float maths by nature, so the client doesn't take the
 # workspace's float_arithmetic ban (that guards the deterministic sim).
 [lints.clippy]
