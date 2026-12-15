@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Rules tests. The capture and adjacency cases mirror experiments confirmed
-//! in the original (docs/mechanics.md §2).
+//! Rules tests. The capture and adjacency cases mirror behaviour observed in
+//! the original.
 
 use sim::world::ring;
 use sim::{Cell, Command, DroneKind, Event, NodeState, Reject, Ruleset, WinRules, World, cell, pt};

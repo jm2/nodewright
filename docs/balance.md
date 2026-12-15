@@ -154,8 +154,7 @@ decided matches (82% with the previous AI), median 5:55. Four players on
   it (1.5 s against 3 s). Sappers that slip through a gap are destroyed when
   the ring closes again. Options for the owner, if knockouts should be
   likelier in free-for-alls: lancers that strike across a border at drones
-  within reach (open question 7 in open-questions.md asks whether the
-  original allowed it); a slower repair of dark nodes than of new ones; or
+  within reach (whether the original allowed it is unknown); a slower repair of dark nodes than of new ones; or
   the tier-2 and tier-3 drones in the roster (a ranged lancer, a flying
   sapper), which are designed to break this.
 - Sudden death could change the rules as well as start a clock (for

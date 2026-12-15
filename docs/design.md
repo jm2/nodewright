@@ -27,20 +27,20 @@ standing (or the first team past the territory goal) wins. It's built for 2 to
 | A region is claimed when **every boundary point** holds a powered node of yours (any closed loop, not just rectangles) | The confirmed rule; elegant and easy to preview |
 | Income grows with the share of the board owned | Territory is the economy, so every claim matters |
 | Three roles: build/repair, fight, break | Rock-paper-scissors pressure with simple controls |
-| Bots act on standing orders, with optional direct steering | Low APM, fits touch screens |
+| Units act on standing orders, with optional direct steering | Low APM, fits touch screens |
 | Pickups that fund upgrades | A reason to venture out early |
 
 ### Changed
 
 | Original behaviour | Problem | Our change |
 |---|---|---|
-| One hacked node on the 1×1 home ends the game | Sudden, swingy losses; punishes looking away | The **core** is a 2×2 claim with a **core integrity** pool. While any of its 8 boundary nodes is down, the core loses integrity over time; it falls at zero. Riggers can restore nodes to stop the drain. (Values in the ruleset.) |
+| One broken node on the 1×1 home ends the game | Sudden, swingy losses; punishes looking away | The **core** is a 2×2 claim with a **core integrity** pool. While any of its 8 boundary nodes is down, the core loses integrity over time; it falls at zero. Riggers can restore nodes to stop the drain. (Values in the ruleset.) |
 | Income stepped by share, which snowballs | Runaway leaders; repetitive late game | Income = base + a **concave** function of territory share (diminishing returns), plus a per-drone **upkeep**. Both are curves in the ruleset |
-| Tokens only spent between campaign levels | Skirmish and multiplayer have no in-match progression | **Shards** are collected in a match and spent **in match** at the core to unlock drone tiers. The campaign also carries persistent unlocks |
+| Pickups only spent between campaign levels | Skirmish and multiplayer have no in-match progression | **Shards** are collected in a match and spent **in match** at the core to unlock drone tiers. The campaign also carries persistent unlocks |
 | One AI style that's either passive or rushes, depending on map | Reviewers found the game repetitive | Several AI personalities and difficulty levels (§8), plus varied maps and objectives (§4) |
 | Fixed close-up camera, only about 7 columns visible | Poor overview; occlusion | Free camera with zoom out to the whole map (§6) |
 | Square boards up to 32×32, ≤10 players | Too small for 16 | Board sizes and shapes come from map data; target up to 256×256 cells and 16+ players |
-| Enemy enclosures can't be contested except by hacking | No push-and-pull | Same rule (it works), but sapped nodes can be **captured**: a rival's node that stays dark long enough becomes neutral, and you can node that point yourself |
+| Enemy enclosures can't be contested except by breaking their nodes | No push-and-pull | Same rule (it works), but sapped nodes can be **captured**: a rival's node that stays dark long enough becomes neutral, and you can node that point yourself |
 
 ## 3. Roster (our names, data-driven)
 
