@@ -8,6 +8,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
+use bevy::camera::ScalingMode;
 use bevy::input::gestures::{PinchGesture, RotationGesture};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
@@ -133,6 +134,43 @@ pub fn projection() -> Projection {
         fov: FOV,
         ..default()
     })
+}
+
+/// A true isometric view from the south-west, where the key light falls on
+/// the near sides: a parallel projection, all three axes equally foreshortened. It shows the whole board, or with
+/// `close` as (centre, cells) that many cells' width across the picture.
+/// Only screenshots use it; play keeps the perspective camera.
+pub fn isometric(board: Vec2, close: Option<(Vec2, f32)>) -> (Transform, Projection) {
+    /// Room for what stands on the board (cores, node tips), in cells.
+    const TALLEST: f32 = 1.5;
+    const MARGIN: f32 = 1.04;
+    let pitch = (1.0f32 / 3.0).sqrt().asin();
+    let yaw = -FRAC_PI_4;
+    // On screen the board is a diamond, this far from corner to corner.
+    let across = (board.x + board.y) * yaw.cos();
+    let deep = across * pitch.sin() + TALLEST * pitch.cos();
+    let focus = close.map_or(board / 2.0, |(at, _)| at);
+    let centre = Vec3::new(focus.x, TALLEST / 2.0, focus.y);
+    let back = Vec3::new(
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    // Twice the board's width away, so none of it is behind the camera.
+    let at = Transform::from_translation(centre + back * across * 2.0).looking_at(centre, Vec3::Y);
+    let lens = Projection::Orthographic(OrthographicProjection {
+        scaling_mode: match close {
+            Some((_, cells)) => ScalingMode::FixedHorizontal {
+                viewport_width: cells,
+            },
+            None => ScalingMode::AutoMin {
+                min_width: across * MARGIN,
+                min_height: deep * MARGIN,
+            },
+        },
+        ..OrthographicProjection::default_3d()
+    });
+    (at, lens)
 }
 
 /// A pointer position for offscreen frames, which have no window cursor
@@ -375,6 +413,39 @@ mod tests {
         // Yaw 0 faces north (towards row 0, which is -z).
         rig.snap_to(Vec2::splat(16.0), 0.45, 0.0);
         assert!(rig.transform().forward().z < -0.1);
+    }
+
+    #[test]
+    fn the_isometric_view_foreshortens_the_axes_equally_and_fits_the_board() {
+        let board = Vec2::new(20.0, 12.0);
+        let (at, lens) = isometric(board, None);
+        let Projection::Orthographic(o) = lens else {
+            panic!("isometric needs a parallel projection");
+        };
+        let ScalingMode::AutoMin {
+            min_width,
+            min_height,
+        } = o.scaling_mode
+        else {
+            panic!("the view must fit the board at any aspect ratio");
+        };
+        let to_view = at.rotation.inverse();
+        let seen = |axis: Vec3| (to_view * axis).truncate().length();
+        assert!((seen(Vec3::X) - seen(Vec3::Y)).abs() < 1e-4);
+        assert!((seen(Vec3::X) - seen(Vec3::Z)).abs() < 1e-4);
+        for (x, z) in [
+            (0.0, 0.0),
+            (board.x, 0.0),
+            (0.0, board.y),
+            (board.x, board.y),
+        ] {
+            for y in [0.0, 1.5] {
+                let v = to_view * (Vec3::new(x, y, z) - at.translation);
+                assert!(v.x.abs() <= min_width / 2.0, "{x},{y},{z}: {v}");
+                assert!(v.y.abs() <= min_height / 2.0, "{x},{y},{z}: {v}");
+                assert!(v.z < 0.0, "behind the camera: {v}");
+            }
+        }
     }
 
     #[test]

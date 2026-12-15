@@ -6,14 +6,16 @@ break territory. It's a spiritual successor to a 1997 Mac game, written
 clean-room from observed play. See [docs/design.md](docs/design.md) for what
 we're building.
 
-<!-- Rendered with: nodewright --name Kestrel --ai 5 --size 20 --seed 11
-     --autoplay --screenshot shot.png --after 300 --res 3840x2160
-     --view 10,10,0.94,0   then: magick shot.png -quality 92
-     -define webp:method=6 six-player-match.webp -->
-![A six-player match on a 20×20 board, five minutes in. Each player's
-territory has its own colour and pattern, ringed by glowing nodes on the
-lattice, with a core at its heart and drones working the borders between
-them.](docs/images/six-player-match.webp)
+<!-- Both are the same moment of one match, rendered with: nodewright
+     --name Kestrel --ai 5 --size 20 --seed 11 --autoplay --after 300
+     --res 3840x2160 --screenshot top.png --view 10,10,0.94,0
+     --iso iso.png --iso-view 10.3,9.7,19
+     then each: magick X.png -quality 92 -define webp:method=6 X.webp
+     Runs differ slightly, so always replace the two together. -->
+<p align="center">
+  <img src="docs/images/six-player-match.webp" width="49%" alt="A six-player match on a 20×20 board, five minutes in, seen from above. Each player's territory has its own colour and pattern, ringed by glowing nodes on the lattice, with a core at its heart and drones working the borders between them.">
+  <img src="docs/images/six-player-match-isometric.webp" width="49%" alt="The same moment in a closer isometric view: four cores with their glowing spires, rows of nodes standing on the lattice, and drones meeting where the territories touch.">
+</p>
 
 Status: early prototype. Working so far:
 - `crates/sim`: the headless rules simulation.
@@ -61,9 +63,14 @@ offscreen and exits:
 
 ```sh
 nodewright --ai 3 --screenshot shot.png --after 30 [--res 1920x1080] \
-           [--view X,Y,ZOOM,YAW] [--cursor PX,PY --tool 1]
+           [--view X,Y,ZOOM,YAW] [--cursor PX,PY --tool 1] \
+           [--iso iso.png [--iso-view X,Y,CELLS]]
 nodewright --menu --screenshot menu.png --after 5 [--page skirmish|host|join|settings]
 ```
+
+`--iso` also saves the same moment in an isometric view without the
+interface: the whole board, or CELLS cells across, centred on X,Y. Repeat it
+for more views.
 
 `NODEWRIGHT_CONFIG=DIR` keeps settings in another folder (tests, portable
 installs). `nodewright --write-sounds DIR` saves the game's sounds (all

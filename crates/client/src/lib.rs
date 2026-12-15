@@ -45,6 +45,7 @@ pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--nam
                   [--mode last|dominion|timed|endless] [--level easy|normal|hard]
                   [--no-vsync] [--no-shadows] [--no-bloom] [--autoplay]
                   [--screenshot PATH --after SECS [--res WxH] [--view X,Y,ZOOM,YAW]
+                   [--iso PATH [--iso-view X,Y,CELLS]]...
                    [--cursor PX,PY] [--tool 0-4] [--menu [--page NAME]]]
        nodewright --write-sounds DIR    (save the game's sounds as WAV files)
 With no game options it opens the main menu.";
@@ -66,11 +67,24 @@ pub struct Launch {
 #[derive(Resource, Clone)]
 struct Shot {
     path: PathBuf,
+    /// Isometric views of the same moment to save as well.
+    iso: Vec<IsoView>,
     after: f64,
     res: (u32, u32),
     image: Option<Handle<Image>>,
     started: Option<f64>,
     taken: bool,
+    /// Isometric views saved so far, and when the next one is due.
+    done: usize,
+    due: Option<f64>,
+}
+
+/// An isometric picture: where to save it, and what it shows (a centre and
+/// a width in cells, or the whole board).
+#[derive(Clone)]
+struct IsoView {
+    path: PathBuf,
+    close: Option<(Vec2, f32)>,
 }
 
 impl Launch {
@@ -101,6 +115,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
     let mut force_menu = false;
     let mut page = None;
     let mut shot_path = None;
+    let mut iso = Vec::new();
     let mut after = 20.0;
     let mut res = (1600, 900);
     let mut view = None;
@@ -181,6 +196,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
                     args.next().ok_or("--screenshot needs a path")?,
                 ))
             }
+            "--iso" => iso.push(IsoView {
+                path: PathBuf::from(args.next().ok_or("--iso needs a path")?),
+                close: None,
+            }),
+            "--iso-view" => {
+                let v = args.next().ok_or("--iso-view needs X,Y,CELLS")?;
+                let f: Vec<f32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+                let [x, y, cells] = f[..] else {
+                    return Err("--iso-view needs X,Y,CELLS".into());
+                };
+                iso.last_mut().ok_or("--iso-view goes after --iso")?.close =
+                    Some((Vec2::new(x, y), cells.max(1.0)));
+            }
             "--after" => after = num(args.next(), "--after")?,
             "--res" => {
                 let v = args.next().ok_or("--res needs WxH")?;
@@ -223,13 +251,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
         (None, None, true) => Mode::Host { humans, ais, port },
         (None, None, false) => Mode::Solo { ais: ais.max(1) },
     };
+    if !iso.is_empty() && shot_path.is_none() {
+        return Err("--iso goes with --screenshot".into());
+    }
     let shot = shot_path.map(|path| Shot {
         path,
+        iso,
         after,
         res,
         image: None,
         started: None,
         taken: false,
+        done: 0,
+        due: None,
     });
     let opts = if direct {
         Options {
@@ -348,7 +382,9 @@ pub fn run(cli: Launch) {
             Update,
             (
                 menu::switch_session,
-                session::pump,
+                // Once a picture is taken the board holds still, so a second
+                // view shows the same moment.
+                session::pump.run_if(|s: Option<Res<Shot>>| s.is_none_or(|s| !s.taken)),
                 menu::watch,
                 scene::build_board,
                 scene::sync_structure,
@@ -386,8 +422,10 @@ pub fn run(cli: Launch) {
                 .after(scene::animate),
         );
     if let Some(shot) = cli.shot {
-        app.insert_resource(shot)
-            .add_systems(Update, take_screenshot.after(hud::update));
+        app.insert_resource(shot).add_systems(
+            Update,
+            (take_screenshot, take_isometric).chain().after(hud::update),
+        );
     }
     app.run();
 }
@@ -627,14 +665,68 @@ fn take_screenshot(
     let Some(image) = shot.image.clone() else {
         return;
     };
-    let path = shot.path.clone();
+    save_frame(&mut commands, image, shot.path.clone(), shot.iso.is_empty());
+}
+
+/// Save the frame being drawn, and then quit if it's the `last` one.
+fn save_frame(commands: &mut Commands, image: Handle<Image>, path: PathBuf, last: bool) {
     commands
         .spawn(Screenshot::image(image))
         .observe(save_to_disk(path.clone()))
         .observe(
             move |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
                 eprintln!("saved {}", path.display());
-                exit.write(AppExit::Success);
+                if last {
+                    exit.write(AppExit::Success);
+                }
             },
         );
+}
+
+/// After the first picture, show the same moment in each isometric view in
+/// turn, with the interface hidden, and save those too (`--iso`).
+fn take_isometric(
+    mut commands: Commands,
+    mut shot: ResMut<Shot>,
+    mut clock: ResMut<Time<Virtual>>,
+    real: Res<Time<Real>>,
+    mut rig: ResMut<camera::Rig>,
+    mut cam: Query<(&mut Transform, &mut Projection), With<camera::MainCamera>>,
+    mut ui: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>,
+) {
+    /// Seconds for each view to settle: the first needs its own shader
+    /// variants, which compile in the background and are skipped until then.
+    const SETTLE: f64 = 3.0;
+    if !shot.taken {
+        return;
+    }
+    let Some(view) = shot.iso.get(shot.done).cloned() else {
+        return;
+    };
+    clock.pause();
+    let now = real.elapsed_secs_f64();
+    let Some(due) = shot.due else {
+        // The first picture is of this frame: move the camera from the next.
+        shot.due = Some(now + SETTLE);
+        return;
+    };
+    // Show the lattice as it looks at a middling zoom.
+    let board = rig.board();
+    rig.snap_to(board / 2.0, 0.5, 0.0);
+    let (at, lens) = camera::isometric(board, view.close);
+    if let Ok((mut t, mut p)) = cam.single_mut() {
+        *t = at;
+        *p = lens;
+    }
+    for mut v in &mut ui {
+        *v = Visibility::Hidden;
+    }
+    if now >= due
+        && let Some(image) = shot.image.clone()
+    {
+        shot.done += 1;
+        shot.due = None;
+        let last = shot.done == shot.iso.len();
+        save_frame(&mut commands, image, view.path, last);
+    }
 }
