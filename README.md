@@ -80,6 +80,5 @@ cross-build, the Android app and release archives:
 - Design: [docs/design.md](docs/design.md)
 - Decisions: [docs/decisions/](docs/decisions/README.md)
 - Open questions about the original: [docs/open-questions.md](docs/open-questions.md)
-- Research tooling: [research/tooling.md](research/tooling.md)
 
 License: GPL-3.0-or-later (see [LICENSE](LICENSE) and ADR 0001).

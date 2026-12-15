@@ -1,6 +1,6 @@
-# Material from the original game, emulator images, recordings, raw notes.
-# Nothing in here is ever committed (clean-room rule).
-/research/private/
+# Research on the original game: observation tooling, emulator images,
+# recordings, raw notes. Kept local; never committed.
+/research/
 
 # Rust
 /target/
