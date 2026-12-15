@@ -3,6 +3,7 @@
 //! in main.rs (desktop). The Android build starts it from crates/android.
 
 mod camera;
+mod claims;
 mod hud;
 mod input;
 mod menu;
@@ -308,7 +309,7 @@ pub fn run(cli: Launch) {
             Menu::new(Some(cli.page.unwrap_or(Page::Main))),
         )
     };
-    app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+    app.add_plugins((FrameTimeDiagnosticsPlugin::default(), claims::ClaimsPlugin))
         .insert_resource(ClearColor(palette::BG))
         .insert_resource(cli.settings)
         .insert_resource(screen)
@@ -323,6 +324,14 @@ pub fn run(cli: Launch) {
         .init_resource::<input::Preview>()
         .init_resource::<touch::Gestures>()
         .init_resource::<sound::SoundQueue>()
+        // Sharper shadow edges than the default 2048; phones keep the default.
+        .insert_resource(bevy::light::DirectionalLightShadowMap {
+            size: if cfg!(target_os = "android") {
+                2048
+            } else {
+                4096
+            },
+        })
         .add_systems(PreUpdate, back_is_escape.after(InputSystems))
         .add_systems(
             Startup,
@@ -560,6 +569,10 @@ fn spawn_camera(
         let handle = images.add(img);
         cam.insert(RenderTarget::Image(handle.clone().into()));
         shot.image = Some(handle);
+        // There's no window to take a scale from: size the UI as a screen
+        // of this height usually would (2x at 2160 lines).
+        cam.commands()
+            .insert_resource(UiScale((h as f32 / 1080.0).max(1.0)));
     }
     if !settings.bloom {
         cam.remove::<Bloom>();

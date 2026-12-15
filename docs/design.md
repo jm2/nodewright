@@ -302,7 +302,16 @@ Either way:
   - presets from Low (phones, integrated GPUs) to Ultra;
   - dynamic resolution;
   - instanced rendering for the lattice, nodes and drones;
-  - territory drawn from a GPU texture that is updated incrementally.
+  - territory as a tiny ownership texture (one texel per cell, updated as
+    cells change), with each player's pattern drawn per pixel by a shader
+    (`client/src/claims.wesl`).
+- **Sharp at any size (owner requirement, 2026-12-14):** anything that can
+  be resolution-independent is: shader-drawn patterns from distance
+  functions (smoothed over exactly one pixel, fading to an even tint when
+  too small to draw), meshes, vector fonts, SVG icons. Bitmaps that can't be
+  avoided are at least 4K: shadow maps are 4096 on desktop (2048 on phones),
+  and screenshots for docs are rendered at 3840×2160. Only formats with a
+  fixed maximum are exempt (Windows .ico 256 px, Android launcher sizes).
 
 Budgets to validate with prototypes:
 - 144 fps at 1440p on a mid-range desktop GPU, with 16 players on 128×128;

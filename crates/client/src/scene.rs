@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageSampler, ImageSamplerDescriptor};
+use bevy::image::ImageSampler;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -18,8 +18,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use proto::{EventView, Mirror};
 
 use crate::camera::Rig;
+use crate::claims::{self, ClaimMaterial};
 use crate::menu::Screen;
-use crate::palette::{self, Pattern};
+use crate::palette;
 use crate::session::Session;
 use crate::settings::Settings;
 
@@ -305,7 +306,6 @@ pub struct SceneState {
     walls: HashMap<u16, Entity>,
     cells: Vec<Option<u16>>,
     territory: Option<Handle<Image>>,
-    px_per_cell: u32,
 }
 
 impl SceneState {
@@ -342,6 +342,7 @@ pub fn build_board(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut claim_mats: ResMut<Assets<ClaimMaterial>>,
 ) {
     let Some(m) = s.mirror.as_ref() else { return };
     if st.built || m.players.is_empty() {
@@ -399,13 +400,12 @@ pub fn build_board(
         NotShadowCaster,
         OnBoard,
     ));
-    // Claims: one texel block per cell, patterned per player.
-    let ppc = (2048 / u32::from(m.w.max(m.h))).clamp(4, 16);
-    st.px_per_cell = ppc;
+    // Claims: who owns each cell, one texel per cell; the claims shader
+    // draws the patterns from it.
     let mut img = Image::new_fill(
         Extent3d {
-            width: u32::from(m.w) * ppc,
-            height: u32::from(m.h) * ppc,
+            width: u32::from(m.w),
+            height: u32::from(m.h),
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -413,18 +413,13 @@ pub fn build_board(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    img.sampler = ImageSampler::nearest();
     let tex = images.add(img);
     st.territory = Some(tex.clone());
     st.cells = vec![None; usize::from(m.w) * usize::from(m.h)];
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(w, h))),
-        MeshMaterial3d(mats.add(StandardMaterial {
-            base_color_texture: Some(tex),
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            ..default()
-        })),
+        MeshMaterial3d(claim_mats.add(claims::material(tex))),
         Transform::from_xyz(w / 2.0, 0.004, h / 2.0),
         NotShadowCaster,
         OnBoard,
@@ -601,7 +596,6 @@ pub fn sync_structure(
 
     // Claims texture and walls.
     let mut changed_players = std::collections::BTreeSet::new();
-    let ppc = st.px_per_cell;
     let mut changed_cells = Vec::new();
     for y in 0..m.h {
         for x in 0..m.w {
@@ -620,10 +614,12 @@ pub fn sync_structure(
     if !changed_cells.is_empty()
         && let Some(mut img) = st.territory.as_ref().and_then(|h| images.get_mut(h))
     {
-        let width = u32::from(m.w) * ppc;
         let data = img.data.get_or_insert_with(Vec::new);
         for (x, y, o) in changed_cells {
-            paint_cell(data, width, ppc, x, y, o);
+            let i = m.cell_index(x, y) * 4;
+            if let Some(px) = data.get_mut(i..i + 4) {
+                px.copy_from_slice(&claims::texel(o));
+            }
         }
     }
     for p in changed_players {
@@ -705,44 +701,6 @@ pub fn sync_structure(
             NotShadowCaster,
             OnBoard,
         ));
-    }
-}
-
-fn paint_cell(data: &mut [u8], width: u32, ppc: u32, x: u16, y: u16, owner: Option<u16>) {
-    let pat = owner.map(palette::pattern);
-    let rgb = owner.map_or([0, 0, 0], palette::team_srgba);
-    for py in 0..ppc {
-        for px in 0..ppc {
-            // Pattern coordinates in 0..8 regardless of resolution.
-            let (u, v) = (
-                px as f32 * 8.0 / ppc as f32 + 0.25,
-                py as f32 * 8.0 / ppc as f32 + 0.25,
-            );
-            let mark = match pat {
-                None => false,
-                Some(Pattern::Diamond) => {
-                    let d = (u - 4.0).abs() + (v - 4.0).abs();
-                    (2.0..2.9).contains(&d)
-                }
-                Some(Pattern::Stripes) => ((u + v) as u32).is_multiple_of(4),
-                Some(Pattern::Dots) => [(2.0, 2.0), (6.0, 6.0), (2.0, 6.0), (6.0, 2.0)]
-                    .iter()
-                    .any(|&(cx, cy)| (u - cx).powi(2) + (v - cy).powi(2) < 0.8),
-                Some(Pattern::Cross) => {
-                    (u - 4.0).abs() < 0.6 && (v - 4.0).abs() < 2.5
-                        || (v - 4.0).abs() < 0.6 && (u - 4.0).abs() < 2.5
-                }
-            };
-            let alpha = match (owner, mark) {
-                (None, _) => 0,
-                (Some(_), false) => 44,
-                (Some(_), true) => 120,
-            };
-            let i = (((u32::from(y) * ppc + py) * width + u32::from(x) * ppc + px) * 4) as usize;
-            if let Some(px) = data.get_mut(i..i + 4) {
-                px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
-            }
-        }
     }
 }
 
@@ -1238,27 +1196,5 @@ mod tests {
         let shared = e1.iter().filter(|a| e2.contains(a)).count();
         assert_eq!(shared, 2);
         assert!(claim_edges(&m, 3).is_empty());
-    }
-
-    #[test]
-    fn claim_texture_has_a_fill_and_a_brighter_pattern() {
-        let ppc = 8;
-        let mut data = vec![0u8; (2 * ppc * ppc * 4) as usize];
-        paint_cell(&mut data, 2 * ppc, ppc, 1, 0, Some(0));
-        let alphas: Vec<u8> = data.chunks(4).map(|p| p[3]).collect();
-        // The unowned left cell stays clear; the owned right cell has both levels.
-        assert!(
-            alphas
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| (*i as u32 % (2 * ppc)) < ppc)
-                .all(|(_, &a)| a == 0)
-        );
-        assert!(alphas.contains(&44) && alphas.contains(&120));
-        paint_cell(&mut data, 2 * ppc, ppc, 1, 0, None);
-        assert!(
-            data.chunks(4).all(|p| p[3] == 0),
-            "releasing a cell clears it"
-        );
     }
 }

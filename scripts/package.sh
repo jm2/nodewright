@@ -35,7 +35,7 @@ for p in "${platforms[@]}"; do
         name=nodewright-$version-linux-x86_64
         rm -rf "dist/$name"; stage "dist/$name"
         cp target/$target/dist/{nodewright,nodewright-server} "dist/$name/"
-        cp packaging/linux/nodewright.desktop assets/icon/nodewright.png "dist/$name/"
+        cp packaging/linux/nodewright.desktop assets/icon/nodewright.png assets/icon/nodewright.svg "dist/$name/"
         tar -C dist -czf "dist/$name.tar.gz" "$name"
         ;;
     windows)

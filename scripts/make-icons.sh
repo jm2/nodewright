@@ -3,7 +3,7 @@
 # Render the app icons from the SVG sources in assets/icon/:
 #   nodewright.ico   Windows (16-256 px), embedded in the .exe
 #   nodewright.icns  macOS (16-1024 px), for Nodewright.app
-#   nodewright.png   256 px, for Linux desktops
+#   nodewright.png   1024 px, for Linux desktops (nodewright.svg ships too)
 #   packaging/android/res/mipmap-*   Android launcher icons (the adaptive
 #                    icon's foreground comes from nodewright-foreground.svg)
 # The 16-32 px sizes come from nodewright-small.svg, which drops the detail
@@ -23,7 +23,7 @@ png="-strip -define png:exclude-chunks=date,time"
 for s in 16 24 32 48 64 128 256 512 1024; do render "$s"; done
 
 magick "$work"/{16,24,32,48,64,128,256}.png nodewright.ico
-cp "$work/256.png" nodewright.png
+cp "$work/1024.png" nodewright.png
 
 # An .icns file is a list of (type, length, PNG data) entries.
 python3 -I - "$work" nodewright.icns <<'PY'
