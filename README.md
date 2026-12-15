@@ -6,6 +6,15 @@ break territory. It's a spiritual successor to a 1997 Mac game, written
 clean-room from observed play. See [docs/design.md](docs/design.md) for what
 we're building.
 
+<!-- Rendered with: nodewright --name Kestrel --ai 5 --size 20 --seed 11
+     --autoplay --screenshot shot.png --after 300 --res 3840x2160
+     --view 10,10,0.94,0   then: magick shot.png -quality 92
+     -define webp:method=6 six-player-match.webp -->
+![A six-player match on a 20×20 board, five minutes in. Each player's
+territory has its own colour and pattern, ringed by glowing nodes on the
+lattice, with a core at its heart and drones working the borders between
+them.](docs/images/six-player-match.webp)
+
 Status: early prototype. Working so far:
 - `crates/sim`: the headless rules simulation.
 - `crates/ai`: a scripted AI.
