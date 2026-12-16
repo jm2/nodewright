@@ -31,6 +31,11 @@ pub const DRONES_PER_DATAGRAM: usize = 80;
 /// that arrives late or not at all.
 pub const TRACK_LEN: usize = 4;
 
+/// Proof of a seat: the welcome gives one, and showing it again gets the
+/// seat back after a dropped connection (ADR 0007). Random, so it can't be
+/// guessed from the seat or the name.
+pub type SeatToken = [u8; 16];
+
 // ---------- client to server ----------
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +45,9 @@ pub enum ClientMsg {
         minor: u16,
         build: String,
         name: String,
+        /// Coming back to a seat held under this token; a token the host
+        /// doesn't know is refused rather than given a new seat.
+        resume: Option<SeatToken>,
     },
     Command(Cmd),
     /// Leaving on purpose (as opposed to a dropped connection).
@@ -145,6 +153,8 @@ pub struct Welcome {
     /// How this match can be won. The rest of the ruleset is the
     /// default one named by `ruleset_id` until rulesets are sent in full.
     pub win: WinView,
+    /// Shown again in [`ClientMsg::Hello`] to reconnect to this seat.
+    pub token: SeatToken,
 }
 
 /// [`sim::WinRules`] on the wire.
@@ -222,6 +232,11 @@ pub struct SeatView {
     pub name: String,
     pub ai: bool,
     pub taken: bool,
+    /// The player's connection dropped (or they left) mid-match; the seat
+    /// is kept for them to reconnect to.
+    pub away: bool,
+    /// An AI plays the seat while they're away.
+    pub stand_in: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,7 +11,7 @@ pub mod link;
 pub mod server;
 pub mod tls;
 
-pub use link::{Link, LinkEvent, RemoteLink, connect};
+pub use link::{Link, LinkEvent, RemoteLink, connect, reconnect};
 pub use server::{LocalLink, PAUSED, SeatKind, ServerConfig, ServerHandle, start};
 pub use tls::Fingerprint;
 

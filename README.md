@@ -42,7 +42,9 @@ and holds your name and graphics settings (saved in
 `~/.config/nodewright/settings.txt`, or the platform's config folder). It
 works with mouse, keyboard (arrows, Enter, Esc) or gamepad (D-pad, A, B).
 In a match, Esc (with no tool held), Start or the Menu button opens the
-match menu.
+match menu. If the connection to the host drops mid-match, the game
+reconnects by itself and you keep your seat; an AI plays it for you after a
+minute away.
 
 Playing: 1 node, 2 rigger, 3 lancer, 4 sapper, Esc or right-click to cancel.
 With a drone tool, click your territory to launch one, or click elsewhere

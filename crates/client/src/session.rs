@@ -6,7 +6,9 @@ use std::sync::{Mutex, mpsc};
 
 use bevy::prelude::*;
 use net::{Fingerprint, Link, LinkEvent, SeatKind, ServerConfig, ServerHandle};
-use proto::{ClientMsg, Cmd, EventView, Lobby, Mirror, Publisher, SeatView, ServerMsg, Welcome};
+use proto::{
+    ClientMsg, Cmd, EventView, Lobby, Mirror, Publisher, SeatToken, SeatView, ServerMsg, Welcome,
+};
 
 use crate::playback::Playback;
 use sim::{PlayerId, World};
@@ -129,8 +131,35 @@ pub enum Status {
     Connecting,
     Lobby,
     Playing,
+    /// The connection to the host dropped mid-match; trying to get back to
+    /// the seat (ADR 0007).
+    Reconnecting,
     Over,
     Closed(String),
+}
+
+/// How long to keep trying to get back into a match, and how long to wait
+/// between tries (s). The host keeps the seat for longer (an AI plays it
+/// after a minute), but a host that has been gone this long has likely
+/// ended the game.
+const RETRY_FOR: f64 = 120.0;
+const RETRY_EVERY: f64 = 2.0;
+
+/// Where a remote match is, and the token for this seat in it.
+#[derive(Clone, Copy, Debug)]
+struct Rejoin {
+    addr: SocketAddr,
+    fingerprint: Fingerprint,
+    token: SeatToken,
+}
+
+/// Trying to reconnect: since when, when to try next, and why the last
+/// try failed.
+#[derive(Clone, Debug)]
+pub struct Retry {
+    pub since: f64,
+    next: f64,
+    pub why: String,
 }
 
 /// A message for the player, shown for a few seconds.
@@ -147,6 +176,13 @@ pub struct Session {
     // Kept alive for the game's lifetime; dropping it stops a hosted game.
     server: Option<Mutex<ServerHandle>>,
     browser: Option<Mutex<net::discovery::Browser>>,
+    /// The host this session connects to over the network, and the
+    /// certificate it was told to expect, if any.
+    remote: Option<(SocketAddr, Option<Fingerprint>)>,
+    rejoin: Option<Rejoin>,
+    pub retry: Option<Retry>,
+    /// Back from a dropped connection: the match "starts" again quietly.
+    rejoined: bool,
     pub opts: Options,
     pub status: Status,
     pub welcome: Option<Welcome>,
@@ -179,6 +215,10 @@ impl Session {
             link: None,
             server: None,
             browser: None,
+            remote: None,
+            rejoin: None,
+            retry: None,
+            rejoined: false,
             opts: opts.clone(),
             status: Status::Connecting,
             welcome: None,
@@ -217,6 +257,9 @@ impl Session {
                 win: opts.win,
                 ..sim::Ruleset::default()
             },
+            // Seats wait a minute for a dropped player, then an AI plays
+            // them until they're back (ADR 0007).
+            ..ServerConfig::default()
         };
         match opts.mode {
             Mode::Solo { ais } => s.host(local(1, ais, None)),
@@ -226,7 +269,8 @@ impl Session {
                 Some(SocketAddr::from(([0, 0, 0, 0], port))),
             )),
             Mode::Join { addr, pin } => {
-                s.link = Some(Mutex::new(Box::new(net::connect(addr, pin, &opts.name))))
+                s.link = Some(Mutex::new(Box::new(net::connect(addr, pin, &opts.name))));
+                s.remote = Some((addr, pin));
             }
             Mode::Demo {
                 players,
@@ -369,6 +413,7 @@ impl Session {
                 tick_hz: w.rules.tick_hz,
                 snapshot_hz: self.opts.snapshot_hz,
                 win: proto::WinView::from_sim(w.rules.win),
+                token: [0; 16],
             });
             self.lobby = Some(Lobby {
                 seats: (0..n)
@@ -376,6 +421,8 @@ impl Session {
                         name: format!("AI {}", i + 1),
                         ai: true,
                         taken: true,
+                        away: false,
+                        stand_in: false,
                     })
                     .collect(),
                 starts_in_ms: None,
@@ -447,6 +494,54 @@ impl Session {
         }
     }
 
+    /// Takes in what the link has brought, and retries a dropped one.
+    fn poll(&mut self, now: f64) {
+        let mut events = Vec::new();
+        if let Some(l) = &self.link {
+            let mut l = l.lock().expect("link lock");
+            while let Some(e) = l.try_recv() {
+                events.push(e);
+            }
+        }
+        for e in events {
+            self.handle(e, now);
+        }
+        self.retry_now(now);
+    }
+
+    /// While reconnecting, start the next try when it's due, or give up.
+    fn retry_now(&mut self, now: f64) {
+        if self.status != Status::Reconnecting || self.link.is_some() {
+            return;
+        }
+        let (Some(r), Some(j)) = (self.retry.as_mut(), self.rejoin) else {
+            return;
+        };
+        if now - r.since > RETRY_FOR {
+            let why = format!("Lost the connection to the host ({}).", r.why);
+            self.retry = None;
+            self.status = Status::Closed(why);
+        } else if now >= r.next {
+            r.next = f64::INFINITY;
+            let link = net::reconnect(j.addr, j.fingerprint, &self.opts.name, j.token);
+            self.link = Some(Mutex::new(Box::new(link)));
+        }
+    }
+
+    /// How a seat's player is doing, for the standings: away, or away with
+    /// an AI playing for them.
+    pub fn seat_note(&self, p: PlayerId) -> &'static str {
+        match self
+            .lobby
+            .as_ref()
+            .and_then(|l| l.seats.get(usize::from(p)))
+        {
+            Some(s) if s.stand_in => "AI",
+            Some(s) if s.away => "away",
+            _ => "",
+        }
+    }
+
     fn handle(&mut self, e: LinkEvent, now: f64) {
         match e {
             LinkEvent::Connected { fingerprint } => self.fingerprint = fingerprint,
@@ -464,6 +559,20 @@ impl Session {
                             true,
                         );
                     }
+                    // A remote seat can be got back with its token.
+                    if let Some((addr, pin)) = self.remote
+                        && let Some(fingerprint) = pin.or(self.fingerprint)
+                    {
+                        self.rejoin = Some(Rejoin {
+                            addr,
+                            fingerprint,
+                            token: w.token,
+                        });
+                    }
+                    if self.retry.take().is_some() {
+                        self.rejoined = true;
+                        self.toast(now, "Reconnected.", false);
+                    }
                     self.welcome = Some(w);
                     self.status = Status::Lobby;
                 }
@@ -471,7 +580,9 @@ impl Session {
                 ServerMsg::Lobby(l) => {
                     if l.started && self.status == Status::Lobby {
                         self.status = Status::Playing;
-                        self.toast(now, "The match has started.", false);
+                        if !std::mem::take(&mut self.rejoined) {
+                            self.toast(now, "The match has started.", false);
+                        }
                     }
                     self.lobby = Some(l);
                 }
@@ -521,9 +632,32 @@ impl Session {
                 }
             }
             LinkEvent::Closed(reason) => {
+                self.retry = None;
                 if self.status != Status::Over {
                     self.status = Status::Closed(reason);
                 }
+            }
+            // The network lost the host mid-match: try to get back in.
+            LinkEvent::Lost(why) => {
+                let rejoining = self.rejoin.is_some()
+                    && matches!(self.status, Status::Playing | Status::Reconnecting);
+                self.link = None;
+                if !rejoining {
+                    if self.status != Status::Over {
+                        self.status = Status::Closed(why);
+                    }
+                    return;
+                }
+                if self.status == Status::Playing {
+                    self.toast(now, "Lost the connection to the host.", true);
+                }
+                self.status = Status::Reconnecting;
+                let since = self.retry.as_ref().map_or(now, |r| r.since);
+                self.retry = Some(Retry {
+                    since,
+                    next: now + RETRY_EVERY,
+                    why,
+                });
             }
         }
     }
@@ -541,22 +675,14 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
         {
             let link = net::connect(addr, g.info.fingerprint, &s.opts.name);
             s.link = Some(Mutex::new(Box::new(link)));
+            s.remote = Some((addr, g.info.fingerprint));
             s.browser = None;
             s.status = Status::Connecting;
             let msg = format!("Joining \"{}\" at {addr}", g.info.name);
             s.toast(now, msg, false);
         }
     }
-    let mut events = Vec::new();
-    if let Some(l) = &s.link {
-        let mut l = l.lock().expect("link lock");
-        while let Some(e) = l.try_recv() {
-            events.push(e);
-        }
-    }
-    for e in events {
-        s.handle(e, now);
-    }
+    s.poll(now);
     s.run_demo(time.delta_secs_f64());
     s.update_playback(now);
     s.toasts.retain(|t| now - t.at < 6.0);
@@ -586,4 +712,110 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
 /// Seconds as m:ss.
 pub fn clock_text(secs: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Polls with a clock that runs `speed` times as fast as the real one,
+    /// until `done` or ten real seconds.
+    fn run(s: &mut Session, clock: &mut f64, speed: f64, done: impl Fn(&Session) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            s.poll(*clock);
+            if done(s) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            *clock += 0.01 * speed;
+        }
+        false
+    }
+
+    fn joining(addr: SocketAddr, fp: Fingerprint) -> Session {
+        Session::start(Options {
+            mode: Mode::Join {
+                addr,
+                pin: Some(fp),
+            },
+            name: "Guest".into(),
+            ..Options::backdrop(1)
+        })
+    }
+
+    #[test]
+    fn a_dropped_connection_comes_back_to_the_same_seat() {
+        let server = net::start(ServerConfig {
+            w: 12,
+            h: 12,
+            seats: vec![SeatKind::Human, SeatKind::Human],
+            bind: Some("127.0.0.1:0".parse().unwrap()),
+            start_delay_ms: 100,
+            ..ServerConfig::default()
+        })
+        .unwrap();
+        let _host = server.join_local("Host");
+        let mut s = joining(server.addr.unwrap(), server.fingerprint.unwrap());
+        let mut clock = 0.0;
+        assert!(run(&mut s, &mut clock, 1.0, |s| s.status == Status::Playing));
+        let seat = s.you();
+
+        // The network loses the host.
+        s.handle(LinkEvent::Lost("timed out".into()), clock);
+        assert_eq!(s.status, Status::Reconnecting);
+        assert!(s.link.is_none());
+        assert!(
+            run(&mut s, &mut clock, 1.0, |s| s.status == Status::Playing),
+            "back in: {:?}",
+            s.status
+        );
+        assert_eq!(s.you(), seat);
+        assert!(s.retry.is_none());
+        let said: Vec<&str> = s.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert!(said.contains(&"Reconnected."), "{said:?}");
+        let started = said.iter().filter(|t| **t == "The match has started.");
+        assert_eq!(
+            started.count(),
+            1,
+            "coming back isn't a new start: {said:?}"
+        );
+    }
+
+    #[test]
+    fn reconnecting_gives_up_once_the_host_is_long_gone() {
+        let server = net::start(ServerConfig {
+            w: 12,
+            h: 12,
+            seats: vec![SeatKind::Human, SeatKind::Human],
+            bind: Some("127.0.0.1:0".parse().unwrap()),
+            start_delay_ms: 100,
+            ..ServerConfig::default()
+        })
+        .unwrap();
+        let host = server.join_local("Host");
+        let mut s = joining(server.addr.unwrap(), server.fingerprint.unwrap());
+        let mut clock = 0.0;
+        assert!(run(&mut s, &mut clock, 1.0, |s| s.status == Status::Playing));
+        drop(host);
+        drop(server);
+        s.handle(LinkEvent::Lost("timed out".into()), clock);
+        // Each try fails; time runs fast so the deadline passes.
+        assert!(run(&mut s, &mut clock, 40.0, |s| matches!(
+            s.status,
+            Status::Closed(_)
+        )));
+        let Status::Closed(why) = &s.status else {
+            unreachable!()
+        };
+        assert!(why.starts_with("Lost the connection to the host"), "{why}");
+    }
+
+    #[test]
+    fn a_lost_connection_before_the_match_just_closes() {
+        let mut s = Session::empty(Options::backdrop(1));
+        s.handle(LinkEvent::Lost("no answer".into()), 0.0);
+        assert_eq!(s.status, Status::Closed("no answer".into()));
+    }
 }

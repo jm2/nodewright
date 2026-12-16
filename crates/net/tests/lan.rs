@@ -5,12 +5,13 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use net::{Fingerprint, Link, LinkEvent, SeatKind, ServerConfig, ServerHandle};
-use proto::{ClientMsg, Cmd, Lobby, Mirror, ServerMsg};
+use proto::{ClientMsg, Cmd, Lobby, Mirror, SeatToken, ServerMsg};
 
 struct Client {
     link: Box<dyn Link>,
     mirror: Option<Mirror>,
     you: Option<u16>,
+    token: Option<SeatToken>,
     lobby: Option<Lobby>,
     closed: Option<String>,
     fingerprint: Option<Fingerprint>,
@@ -23,6 +24,7 @@ impl Client {
             link,
             mirror: None,
             you: None,
+            token: None,
             lobby: None,
             closed: None,
             fingerprint: None,
@@ -38,6 +40,7 @@ impl Client {
                 LinkEvent::Connected { fingerprint } => self.fingerprint = fingerprint,
                 LinkEvent::Msg(ServerMsg::Welcome(w)) => {
                     self.you = Some(w.you);
+                    self.token = Some(w.token);
                     self.mirror = Some(Mirror::new(w.w, w.h));
                 }
                 LinkEvent::Msg(ServerMsg::Keyframe(s)) => {
@@ -48,7 +51,9 @@ impl Client {
                 }
                 LinkEvent::Msg(ServerMsg::Lobby(l)) => self.lobby = Some(l),
                 LinkEvent::Msg(ServerMsg::Rejected { reason, .. }) => self.rejected.push(reason),
-                LinkEvent::Msg(ServerMsg::Refused { reason }) | LinkEvent::Closed(reason) => {
+                LinkEvent::Msg(ServerMsg::Refused { reason })
+                | LinkEvent::Closed(reason)
+                | LinkEvent::Lost(reason) => {
                     self.closed.get_or_insert(reason);
                 }
                 LinkEvent::Drones(f) => {
@@ -87,16 +92,28 @@ fn wait(
 }
 
 fn host(seats: Vec<SeatKind>) -> ServerHandle {
+    host_with(ServerConfig {
+        seats,
+        ..ServerConfig::default()
+    })
+}
+
+fn host_with(cfg: ServerConfig) -> ServerHandle {
     net::start(ServerConfig {
         w: 12,
         h: 12,
-        seats,
         bind: Some("127.0.0.1:0".parse().unwrap()),
         advertise: false,
         start_delay_ms: 100,
-        ..ServerConfig::default()
+        ..cfg
     })
     .expect("server starts")
+}
+
+/// The seat as the lobby shows it: (away, AI standing in).
+fn seat_state(c: &Client, seat: u16) -> Option<(bool, bool)> {
+    let s = c.lobby.as_ref()?.seats.get(usize::from(seat))?;
+    Some((s.away, s.stand_in))
 }
 
 #[test]
@@ -244,4 +261,89 @@ fn a_paused_match_stands_still_and_refuses_commands() {
         tick(&them) < at + 60 * 3,
         "the pause isn't caught up afterwards"
     );
+}
+
+#[test]
+fn a_player_who_leaves_gets_their_seat_back_from_an_ai_stand_in() {
+    let server = host(vec![SeatKind::Human, SeatKind::Human]);
+    let (addr, fp) = (server.addr.unwrap(), server.fingerprint.unwrap());
+    let mut me = Client::new(Box::new(server.join_local("Host")));
+    let mut them = Client::remote(addr, Some(fp), "Guest");
+    let tick = |c: &Client| c.mirror.as_ref().map_or(0, |m| m.tick);
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c
+        .iter()
+        .all(|c| c.started() && tick(c) > 0)));
+    let (seat, token) = (them.you.unwrap(), them.token.unwrap());
+    assert_ne!(token, [0; 16]);
+
+    // They leave on purpose: an AI plays their seat straight away.
+    drop(them);
+    assert!(
+        wait(&mut [&mut me], 10, |c| seat_state(c[0], seat)
+            == Some((true, true))),
+        "the seat is away with an AI standing in"
+    );
+
+    // Their token brings them back to the same seat, mid-match.
+    let mut back = Client::new(Box::new(net::reconnect(addr, fp, "Guest", token)));
+    assert!(wait(&mut [&mut me, &mut back], 10, |c| c[1].started()
+        && tick(c[1]) > 0
+        && seat_state(c[0], seat) == Some((false, false))));
+    assert_eq!(back.you, Some(seat));
+    assert_eq!(back.token, Some(token), "the seat keeps its token");
+    assert!(back.closed.is_none());
+}
+
+#[test]
+fn a_dropped_player_gets_an_ai_after_the_grace_period() {
+    let server = host_with(ServerConfig {
+        seats: vec![SeatKind::Human, SeatKind::Human],
+        grace_ms: 600,
+        ..ServerConfig::default()
+    });
+    let mut me = Client::new(Box::new(server.join_local("Host")));
+    let mut them = Client::new(Box::new(server.join_local("Guest")));
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c
+        .iter()
+        .all(|c| c.started())));
+    let seat = them.you.unwrap();
+
+    // The connection drops (a local link going is not a Leave).
+    let gone = Instant::now();
+    drop(them);
+    assert!(wait(&mut [&mut me], 10, |c| seat_state(c[0], seat)
+        == Some((true, false))));
+    assert!(
+        wait(&mut [&mut me], 10, |c| seat_state(c[0], seat)
+            == Some((true, true))),
+        "an AI stands in once the grace period is over"
+    );
+    assert!(gone.elapsed() >= Duration::from_millis(600));
+}
+
+#[test]
+fn a_token_takes_its_seat_over_from_a_stale_connection_and_strangers_are_refused() {
+    let server = host(vec![SeatKind::Human, SeatKind::Human]);
+    let (addr, fp) = (server.addr.unwrap(), server.fingerprint.unwrap());
+    let mut me = Client::new(Box::new(server.join_local("Host")));
+    let mut old = Client::remote(addr, Some(fp), "Guest");
+    assert!(wait(&mut [&mut me, &mut old], 10, |c| c
+        .iter()
+        .all(|c| c.started())));
+    let (seat, token) = (old.you.unwrap(), old.token.unwrap());
+
+    // The server still thinks the old connection is fine (say the phone
+    // changed networks); the token wins, and the old one is closed.
+    let mut new = Client::new(Box::new(net::reconnect(addr, fp, "Guest", token)));
+    assert!(wait(&mut [&mut old, &mut new], 10, |c| c[0]
+        .closed
+        .is_some()
+        && c[1].started()));
+    assert_eq!(new.you, Some(seat));
+
+    // A token this game never gave out gets no seat, even a free one.
+    let mut stranger = Client::new(Box::new(net::reconnect(addr, fp, "Eve", [7; 16])));
+    assert!(wait(&mut [&mut stranger], 10, |c| c[0].closed.is_some()));
+    assert_eq!(stranger.closed.as_deref(), Some("That game has ended."));
+    assert!(stranger.you.is_none());
 }

@@ -15,7 +15,9 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use proto::{ClientMsg, Cmd, DroneFrame, Lobby, Publisher, SeatView, ServerMsg, Welcome};
+use proto::{
+    ClientMsg, Cmd, DroneFrame, Lobby, Publisher, SeatToken, SeatView, ServerMsg, Welcome,
+};
 use sim::{PlayerId, Ruleset, World};
 
 use crate::discovery::{self, GameInfo};
@@ -55,6 +57,7 @@ pub(crate) enum Inbound {
         conn: u64,
         major: u16,
         name: String,
+        resume: Option<SeatToken>,
         out: Outbox,
     },
     Msg {
@@ -74,12 +77,15 @@ pub enum SeatKind {
     Ai(ai::Profile),
 }
 
+/// The AI's default profile, for AI seats and stand-ins.
+const DEFAULT_AI: ai::Profile = ai::Profile {
+    level: ai::Level::Normal,
+    style: ai::Style::Balanced,
+};
+
 impl SeatKind {
     /// An AI seat with the default profile.
-    pub const AI: SeatKind = SeatKind::Ai(ai::Profile {
-        level: ai::Level::Normal,
-        style: ai::Style::Balanced,
-    });
+    pub const AI: SeatKind = SeatKind::Ai(DEFAULT_AI);
 
     pub fn is_ai(self) -> bool {
         matches!(self, SeatKind::Ai(_))
@@ -106,6 +112,13 @@ pub struct ServerConfig {
     pub reserved_seats: u16,
     /// Countdown once every human seat is filled.
     pub start_delay_ms: u32,
+    /// How long a seat waits for a dropped player before an AI stands in
+    /// for them (ADR 0007).
+    pub grace_ms: u32,
+    /// Whether an AI plays an away player's seat (after the grace period,
+    /// or at once if they left on purpose) until they come back. Without
+    /// it the seat stays idle, its drones keeping their standing orders.
+    pub stand_in: bool,
 }
 
 impl Default for ServerConfig {
@@ -122,6 +135,8 @@ impl Default for ServerConfig {
             advertise: false,
             reserved_seats: 0,
             start_delay_ms: 3000,
+            grace_ms: 60_000,
+            stand_in: true,
         }
     }
 }
@@ -211,6 +226,7 @@ impl ServerHandle {
             conn,
             major: proto::PROTOCOL_MAJOR,
             name: name.to_string(),
+            resume: None,
             out: Outbox::Local(tx),
         });
         LocalLink {
@@ -292,6 +308,28 @@ struct Seat {
     name: String,
     conn: Option<u64>,
     taken: bool,
+    /// Proof of the seat for reconnecting; new for each player who takes it.
+    token: SeatToken,
+    /// When the player's connection went, mid-match.
+    away_since: Option<Instant>,
+}
+
+/// A fresh random seat token.
+fn new_token() -> SeatToken {
+    let mut t = [0u8; 16];
+    // The same random source as the TLS keys.
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .secure_random
+        .fill(&mut t)
+        .is_err()
+    {
+        // Never expected; a token from the clock still tells seats apart.
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        t = n.to_le_bytes();
+    }
+    t
 }
 
 #[derive(PartialEq)]
@@ -310,6 +348,8 @@ struct Game {
     publisher: Publisher,
     phase: Phase,
     pending: Vec<(PlayerId, sim::Command)>,
+    /// AIs playing for away players, until they come back.
+    stand_ins: Vec<ai::Expander>,
     /// The host has paused the match ([`ServerHandle::set_paused`]).
     paused: bool,
     /// The LAN advert, kept up to date with the open seats.
@@ -341,6 +381,8 @@ impl Game {
                 },
                 conn: None,
                 taken: ai,
+                token: [0; 16],
+                away_since: None,
             });
         }
         Game {
@@ -352,6 +394,7 @@ impl Game {
             publisher,
             phase: Phase::Lobby { starts_at: None },
             pending: Vec::new(),
+            stand_ins: Vec::new(),
             paused: false,
             advert,
         }
@@ -378,6 +421,7 @@ impl Game {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            self.stand_in_for_the_away();
             match self.phase {
                 Phase::Lobby { starts_at: Some(t) } if Instant::now() >= t => {
                     self.phase = Phase::Running;
@@ -414,7 +458,7 @@ impl Game {
 
     fn tick(&mut self, snap_every: u32) {
         let mut cmds = std::mem::take(&mut self.pending);
-        for a in &mut self.ais {
+        for a in self.ais.iter_mut().chain(&mut self.stand_ins) {
             for c in a.think(&self.world) {
                 cmds.push((a.me, c));
             }
@@ -446,8 +490,9 @@ impl Game {
                 conn,
                 major,
                 name,
+                resume,
                 out,
-            } => self.join(conn, major, name, out),
+            } => self.join(conn, major, name, resume, out),
             Inbound::Msg { conn, msg } => match msg {
                 ClientMsg::Command(c) => {
                     let seat = self.conns.get(&conn).and_then(|c| c.1);
@@ -467,10 +512,10 @@ impl Game {
                         }
                     }
                 }
-                ClientMsg::Leave => self.leave(conn),
+                ClientMsg::Leave => self.leave(conn, true),
                 ClientMsg::Hello { .. } => {}
             },
-            Inbound::Gone { conn } => self.leave(conn),
+            Inbound::Gone { conn } => self.leave(conn, false),
             Inbound::Pause(p) => {
                 if self.paused != p {
                     self.paused = p;
@@ -480,7 +525,14 @@ impl Game {
         }
     }
 
-    fn join(&mut self, conn: u64, major: u16, name: String, out: Outbox) {
+    fn join(
+        &mut self,
+        conn: u64,
+        major: u16,
+        name: String,
+        resume: Option<SeatToken>,
+        out: Outbox,
+    ) {
         if major != proto::PROTOCOL_MAJOR {
             out.send(Downlink::Msg(ServerMsg::Refused {
                 reason: format!(
@@ -495,28 +547,55 @@ impl Game {
         } else {
             name.trim().chars().take(24).collect()
         };
-        // Rejoin the seat with this name if it's empty, else take the first free one.
-        let seat = self
-            .seats
-            .iter()
-            .position(|s| {
-                s.kind == SeatKind::Human && s.taken && s.conn.is_none() && s.name == name
-            })
-            .or_else(|| {
-                self.seats
-                    .iter()
-                    .position(|s| s.kind == SeatKind::Human && !s.taken)
-            });
+        let held = |s: &Seat| s.kind == SeatKind::Human && s.taken;
+        let seat = match resume {
+            // Back to the seat this token holds, even over a connection
+            // that hasn't been noticed gone yet (a phone that changed
+            // networks). A token for another game gets no seat here.
+            Some(t) => {
+                let Some(i) = self.seats.iter().position(|s| held(s) && s.token == t) else {
+                    out.send(Downlink::Msg(ServerMsg::Refused {
+                        reason: "That game has ended.".into(),
+                    }));
+                    return;
+                };
+                Some(i)
+            }
+            // Rejoin an empty seat with this name (an app that restarted),
+            // else take the first free one.
+            None => self
+                .seats
+                .iter()
+                .position(|s| held(s) && s.conn.is_none() && s.name == name)
+                .or_else(|| {
+                    self.seats
+                        .iter()
+                        .position(|s| s.kind == SeatKind::Human && !s.taken)
+                }),
+        };
         let Some(i) = seat else {
             out.send(Downlink::Msg(ServerMsg::Refused {
                 reason: "The game is full.".into(),
             }));
             return;
         };
+        if let Some(old) = self.seats[i].conn.take()
+            && let Some((old_out, _)) = self.conns.remove(&old)
+        {
+            old_out.send(Downlink::Msg(ServerMsg::Refused {
+                reason: "You joined this game again from elsewhere.".into(),
+            }));
+        }
+        self.stand_ins.retain(|a| usize::from(a.me) != i);
         let s = &mut self.seats[i];
+        if !s.taken {
+            s.token = new_token();
+        }
         s.taken = true;
         s.conn = Some(conn);
+        s.away_since = None;
         s.name = name;
+        let token = s.token;
         let r = &self.world.rules;
         out.send(Downlink::Msg(ServerMsg::Welcome(Welcome {
             major: proto::PROTOCOL_MAJOR,
@@ -529,6 +608,7 @@ impl Game {
             tick_hz: r.tick_hz,
             snapshot_hz: self.cfg.snapshot_hz,
             win: proto::WinView::from_sim(r.win),
+            token,
         })));
         out.send(Downlink::Msg(ServerMsg::Keyframe(
             self.publisher.keyframe(&self.world),
@@ -538,7 +618,8 @@ impl Game {
         self.broadcast_lobby();
     }
 
-    fn leave(&mut self, conn: u64) {
+    /// A player's connection has gone: on purpose (`Leave`) or not.
+    fn leave(&mut self, conn: u64, on_purpose: bool) {
         let Some((_, seat)) = self.conns.remove(&conn) else {
             return;
         };
@@ -546,14 +627,55 @@ impl Game {
             let s = &mut self.seats[usize::from(i)];
             s.conn = None;
             // Before the start, a seat someone leaves is free again; once
-            // running, it's kept for them to rejoin under the same name.
-            if matches!(self.phase, Phase::Lobby { .. }) {
-                s.taken = false;
-                s.name.clear();
+            // running, it's kept for them to come back to (ADR 0007).
+            match self.phase {
+                Phase::Lobby { .. } => {
+                    s.taken = false;
+                    s.name.clear();
+                }
+                _ => {
+                    s.away_since = Some(Instant::now());
+                    // No point waiting for someone who meant to go.
+                    if on_purpose {
+                        self.stand_in(usize::from(i));
+                    }
+                }
             }
         }
         self.update_countdown();
         self.broadcast_lobby();
+    }
+
+    /// An AI takes over a seat whose player is away, if the game has
+    /// stand-ins and the match is still on.
+    fn stand_in(&mut self, i: usize) -> bool {
+        let playing = self.phase == Phase::Running;
+        let me = i as PlayerId;
+        if !self.cfg.stand_in || !playing || self.stand_ins.iter().any(|a| a.me == me) {
+            return false;
+        }
+        let seed = self.cfg.seed ^ 0x57a4d ^ u64::from(me);
+        self.stand_ins
+            .push(ai::Expander::with(me, seed, DEFAULT_AI));
+        true
+    }
+
+    /// Seats whose player has been away for the grace period get an AI.
+    fn stand_in_for_the_away(&mut self) {
+        let grace = Duration::from_millis(u64::from(self.cfg.grace_ms));
+        let due: Vec<usize> = (0..self.seats.len())
+            .filter(|&i| {
+                let s = &self.seats[i];
+                s.conn.is_none() && s.away_since.is_some_and(|t| t.elapsed() >= grace)
+            })
+            .collect();
+        let mut changed = false;
+        for i in due {
+            changed |= self.stand_in(i);
+        }
+        if changed {
+            self.broadcast_lobby();
+        }
     }
 
     fn update_countdown(&mut self) {
@@ -590,10 +712,13 @@ impl Game {
             seats: self
                 .seats
                 .iter()
-                .map(|s| SeatView {
+                .enumerate()
+                .map(|(i, s)| SeatView {
                     name: s.name.clone(),
                     ai: s.kind.is_ai(),
                     taken: s.taken,
+                    away: s.away_since.is_some() && s.conn.is_none(),
+                    stand_in: self.stand_ins.iter().any(|a| usize::from(a.me) == i),
                 })
                 .collect(),
             starts_in_ms,
@@ -670,7 +795,13 @@ async fn serve(
     )
     .await
     .map_err(|_| "no hello".to_string())??;
-    let ClientMsg::Hello { major, name, .. } = hello else {
+    let ClientMsg::Hello {
+        major,
+        name,
+        resume,
+        ..
+    } = hello
+    else {
         return Err("expected hello".into());
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -679,6 +810,7 @@ async fn serve(
             conn: id,
             major,
             name,
+            resume,
             out: Outbox::Remote(tx),
         })
         .map_err(|_| "server gone".to_string())?;

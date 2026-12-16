@@ -471,6 +471,7 @@ fn energy_text(milli: i64) -> String {
 pub fn update(
     s: Res<Session>,
     ptr: Res<Pointer>,
+    time: Res<Time>,
     diags: Res<DiagnosticsStore>,
     mut texts: ParamSet<(
         Query<&mut Text, With<Resources>>,
@@ -525,7 +526,11 @@ pub fn update(
     let lines: Vec<String> = order
         .iter()
         .map(|p| {
-            let you = if Some(p.id) == me { "  (you)" } else { "" };
+            let you = match (Some(p.id) == me, s.seat_note(p.id)) {
+                (true, _) => "  (you)".to_string(),
+                (false, "") => String::new(),
+                (false, note) => format!("  ({note})"),
+            };
             let share = f64::from(p.cells_owned) * 100.0 / f64::from(total);
             if p.alive {
                 format!("{:<14} {share:>5.1}%{you}", s.seat_name(p.id))
@@ -555,6 +560,13 @@ pub fn update(
             "Paused while the host's app is in the background".to_string()
         }
         Status::Playing => String::new(),
+        Status::Reconnecting => {
+            let secs = s
+                .retry
+                .as_ref()
+                .map_or(0.0, |r| time.elapsed_secs_f64() - r.since);
+            format!("Lost the connection. Reconnecting... {secs:.0}s")
+        }
         Status::Over => result_text(&s).0,
         Status::Closed(why) => format!("Disconnected: {why}"),
     };

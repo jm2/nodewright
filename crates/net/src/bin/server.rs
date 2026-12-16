@@ -2,9 +2,13 @@
 //! nodewright-server [--port P] [--humans N] [--ai N] [--level easy|normal|hard]
 //!                   [--size S] [--seed X] [--snapshot-hz HZ]
 //!
-//! AI seats play at `--level` (default normal), each with a style picked
-//! from the seed.
 //!                   [--name NAME] [--no-advertise] [--start-delay MS]
+//!                   [--grace SECS] [--no-stand-in]
+//!
+//! AI seats play at `--level` (default normal), each with a style picked
+//! from the seed. A player whose connection drops keeps their seat: after
+//! `--grace` seconds (default 60) an AI plays it until they reconnect,
+//! unless `--no-stand-in` leaves it idle.
 //!
 //! A headless host. It runs the same server library a hosting client
 //! embeds, waits until every human seat is filled, plays the match and exits
@@ -46,6 +50,14 @@ fn main() {
             "--start-delay" => cfg.start_delay_ms = v.parse().expect("start delay"),
             "--no-advertise" => {
                 cfg.advertise = false;
+                used = 1;
+            }
+            "--grace" => {
+                let secs: u32 = v.parse().expect("grace seconds");
+                cfg.grace_ms = secs.saturating_mul(1000);
+            }
+            "--no-stand-in" => {
+                cfg.stand_in = false;
                 used = 1;
             }
             a => panic!("unknown argument {a}"),

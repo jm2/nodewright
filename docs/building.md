@@ -164,6 +164,9 @@ On Android:
 - A match the app hosts (solo or LAN) pauses while the app is in the
   background, for everyone in it (ADR 0007): no ticks pass, the other
   players see why, and their commands are refused until it's back.
+- A player in someone else's match whose app is frozen in the background
+  (or whose host's app is) reconnects to their seat once both are running
+  again (ADR 0007); an AI plays the seat after a minute away.
 - LAN discovery: Android only passes mDNS traffic to an app holding a
   Wi-Fi multicast lock (ADR 0008). The app takes one through JNI while the
   Join page looks for games or a game it hosts on the LAN is open, and

@@ -573,7 +573,8 @@ pub fn listen(
         q.push(Sfx::Tool);
     }
     st.tool = Some(ptr.tool);
-    let playing = s.status == Status::Playing;
+    // A dropped connection that comes back isn't a new match.
+    let playing = matches!(s.status, Status::Playing | Status::Reconnecting);
     if playing && !st.playing {
         // A new match, perhaps straight after the last one.
         q.push(Sfx::Start);

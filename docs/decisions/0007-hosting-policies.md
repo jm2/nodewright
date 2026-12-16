@@ -68,6 +68,25 @@ removed (a lobby setting).
   Skirmish and Host pages warn once a match is set up for more than 8
   players or a board over 64×64 (`PHONE_PLAYERS`, `PHONE_BOARD` in the
   client's menu). The defaults are within both.
-- Not handled yet: a phone OS may freeze a backgrounded app entirely, and
-  remote players' connections then time out; reconnecting (above) is what
-  would bring them back.
+- Reconnecting is built. The welcome carries a random 128-bit seat token;
+  a `Hello` that shows it again gets that seat back, with a fresh keyframe,
+  even from a new connection while the server still holds the old one (a
+  phone that changed networks: the old connection is closed). A token the
+  server doesn't know is refused ("That game has ended."), not given a
+  free seat. Without a token, a dropped seat can still be rejoined under
+  the same name (an app that was restarted).
+- A seat whose player drops mid-match is shown as away. After the grace
+  period (`ServerConfig::grace_ms`, 60 s), or at once if they left on
+  purpose, an AI (the default profile) stands in until they come back
+  (`stand_in`; off leaves the seat idle, drones keeping their orders).
+  The lobby message's seats carry `away` and `stand_in`, and the
+  standings show "(away)" or "(AI)". Removing the player instead of an
+  AI standing in isn't built: it needs a resign command in the rules.
+- The client tells a lost connection (the host stopped answering, or
+  forgot the connection: `LinkEvent::Lost`) from one that was ended or
+  refused (`Closed`). Lost mid-match, it says "Reconnecting..." and tries
+  again every 2 s with the token, for up to 2 minutes. So a remote player
+  whose phone froze the app, or whose host's app was frozen, gets back in
+  when both are running again. The host's own player never disconnects.
+- A deliberate leave now waits (up to a second, in the background) for
+  the host to acknowledge it before closing, or it could read as a drop.
