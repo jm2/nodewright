@@ -392,7 +392,8 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
         Shadows => "Shadows from the key light. Turn them off for speed on older hardware.".into(),
         Bloom => "The glow around lights and walls. Turn it off for speed.".into(),
         Vsync => "Match the display's refresh rate. Off shows the highest frame rate, with some tearing.".into(),
-        Fullscreen => "Borderless fullscreen on the current display.".into(),
+        Fullscreen if touch_ui() => "Borderless fullscreen on the current display.".into(),
+        Fullscreen => "Borderless fullscreen on the current display. Alt+Enter switches it anywhere.".into(),
         Volume => "How loud the game's sounds are.".into(),
         Address if m.editing => format!("Type the host's address, then {}.", done_typing()),
         Address => format!(
@@ -1117,7 +1118,12 @@ pub fn navigate(
     if menu.editing {
         let field = menu.items.get(menu.focus).copied();
         let mut done = pad(GamepadButton::South) || pad(GamepadButton::East);
+        // Alt+Enter is the fullscreen key, not the end of typing.
+        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         for k in typed.iter().filter(|k| k.state.is_pressed()) {
+            if alt && k.logical_key == Key::Enter {
+                continue;
+            }
             let text = match field {
                 Some(Item::Name) => &mut settings.name,
                 Some(Item::Address) => &mut settings.address,
