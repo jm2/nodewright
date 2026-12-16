@@ -30,7 +30,7 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-use bevy::window::{ExitCondition, PresentMode, WindowResolution};
+use bevy::window::{AppLifecycle, ExitCondition, PresentMode, WindowResolution};
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
 use bevy::winit::WinitPlugin;
 
@@ -453,6 +453,7 @@ pub fn run(cli: Launch) {
                 apply_settings,
                 fit_ui,
                 soft_keyboard,
+                pause_in_background,
                 sound::listen,
                 sound::play,
                 sound::volume,
@@ -541,6 +542,20 @@ fn safe_insets(w: &Window) -> Option<[f32; 4]> {
 #[cfg(not(target_os = "android"))]
 fn safe_insets(_: &Window) -> Option<[f32; 4]> {
     None
+}
+
+/// A phone stops a game in the background, so a match this app hosts
+/// pauses while it's there, for everyone in it (ADR 0007). Bevy gives the
+/// app one more frame after `WillSuspend`, which is enough to tell the
+/// server thread. Desktops don't send these.
+fn pause_in_background(mut life: MessageReader<AppLifecycle>, s: Res<Session>) {
+    for e in life.read() {
+        match e {
+            AppLifecycle::WillSuspend | AppLifecycle::Suspended => s.set_paused(true),
+            AppLifecycle::WillResume | AppLifecycle::Running => s.set_paused(false),
+            AppLifecycle::Idle => {}
+        }
+    }
 }
 
 /// Android's Back button does what Esc does.
@@ -805,6 +820,39 @@ mod tests {
         // The desktop layout is unchanged: full size from 1280x720.
         assert_eq!(fit_scale(Vec2::new(1280.0, 720.0), false), 1.0);
         assert!(fit_scale(Vec2::new(1024.0, 600.0), false) < 0.84);
+    }
+
+    /// A solo match runs on this app's own server, so it pauses when the
+    /// app is sent to the background, and carries on when it's back.
+    #[test]
+    fn a_hosted_match_pauses_in_the_background() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<AppLifecycle>()
+            .insert_resource(Session::start(Options {
+                mode: Mode::Solo { ais: 1 },
+                name: "Test".into(),
+                size: 12,
+                seed: 1,
+                snapshot_hz: 30,
+                autoplay: false,
+                win: sim::WinRules::default(),
+                level: ai::Level::default(),
+            }))
+            .add_systems(Update, (session::pump, pause_in_background).chain());
+        let until = |app: &mut App, what: &str, cond: &dyn Fn(&Session) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !cond(app.world().resource::<Session>()) {
+                assert!(std::time::Instant::now() < end, "timed out: {what}");
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        until(&mut app, "start", &|s| s.status == session::Status::Playing);
+        app.world_mut().write_message(AppLifecycle::WillSuspend);
+        until(&mut app, "pause", &|s| s.paused());
+        app.world_mut().write_message(AppLifecycle::Running);
+        until(&mut app, "resume", &|s| !s.paused());
     }
 
     #[test]

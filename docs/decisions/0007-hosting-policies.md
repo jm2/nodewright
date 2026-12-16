@@ -51,3 +51,19 @@ removed (a lobby setting).
   3. A **relay** fallback (the rendezvous service forwarding QUIC packets) for
      symmetric NATs.
 - QUIC connection migration covers a phone switching networks.
+
+## Implementation notes (2026-12-16)
+
+- Pausing is built: `ServerHandle::set_paused` stops the game loop's
+  ticks (so the match clocks, which count ticks, stop too) and resumes
+  from the moment it's called, without catching up. The lobby message
+  carries `paused`, so every client can say why play stopped; commands
+  sent meanwhile are refused (`Rejected` with reason `Paused`) rather than
+  queued, so nobody can line up moves to land together at the resume.
+- The client pauses a match it hosts on Bevy's `AppLifecycle::WillSuspend`
+  (the app gets one more frame after it) and resumes on `WillResume`.
+  Desktops don't send these. A solo match pauses the same way, since it
+  runs on the app's own server.
+- Not handled yet: a phone OS may freeze a backgrounded app entirely, and
+  remote players' connections then time out; reconnecting (above) is what
+  would bring them back.

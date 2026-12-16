@@ -210,3 +210,38 @@ fn the_host_plays_locally_beside_a_remote_player() {
         .tick
         > 60)));
 }
+
+#[test]
+fn a_paused_match_stands_still_and_refuses_commands() {
+    let server = host(vec![SeatKind::Human, SeatKind::Human]);
+    let mut me = Client::new(Box::new(server.join_local("Host")));
+    let mut them = Client::remote(server.addr.unwrap(), server.fingerprint, "Guest");
+    let tick = |c: &Client| c.mirror.as_ref().map_or(0, |m| m.tick);
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c
+        .iter()
+        .all(|c| c.started() && tick(c) > 0)));
+
+    // The host's app goes to the background: everyone hears of it.
+    server.set_paused(true);
+    let paused = |c: &Client| c.lobby.as_ref().is_some_and(|l| l.paused);
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c
+        .iter()
+        .all(|c| paused(c))));
+    // Let anything already sent arrive, then check the clock stands still.
+    wait(&mut [&mut me, &mut them], 1, |_| false);
+    let at = tick(&them);
+    them.send(Cmd::PlaceNode { x: 0, y: 0 });
+    wait(&mut [&mut me, &mut them], 1, |_| false);
+    assert_eq!(tick(&them), at, "no ticks pass while paused");
+    assert_eq!(them.rejected, vec![net::PAUSED.to_string()]);
+
+    // Back in the foreground: play carries on from where it stopped.
+    server.set_paused(false);
+    assert!(wait(&mut [&mut me, &mut them], 10, |c| c
+        .iter()
+        .all(|c| !paused(c) && tick(c) > at)));
+    assert!(
+        tick(&them) < at + 60 * 3,
+        "the pause isn't caught up afterwards"
+    );
+}

@@ -212,6 +212,9 @@ pub struct Lobby {
     /// Milliseconds until the match starts, once every seat is filled.
     pub starts_in_ms: Option<u32>,
     pub started: bool,
+    /// The host has paused the match (its app is in a phone's background,
+    /// ADR 0007). No ticks pass and commands are refused until it resumes.
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

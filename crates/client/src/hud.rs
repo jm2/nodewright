@@ -545,6 +545,9 @@ pub fn update(
             }) => format!("Starting in {}...", ms.div_ceil(1000)),
             _ => "Waiting for players...".to_string(),
         },
+        Status::Playing if s.paused() => {
+            "Paused while the host's app is in the background".to_string()
+        }
         Status::Playing => String::new(),
         Status::Over => result_text(&s).0,
         Status::Closed(why) => format!("Disconnected: {why}"),

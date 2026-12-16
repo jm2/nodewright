@@ -47,6 +47,9 @@ impl Outbox {
     }
 }
 
+/// The reason a command is refused while the match is paused.
+pub const PAUSED: &str = "Paused";
+
 pub(crate) enum Inbound {
     Join {
         conn: u64,
@@ -61,6 +64,8 @@ pub(crate) enum Inbound {
     Gone {
         conn: u64,
     },
+    /// The host pauses or resumes the match.
+    Pause(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +221,13 @@ impl ServerHandle {
         }
     }
 
+    /// Pause or resume the match for everyone, as the host's app does when
+    /// a phone puts it in the background (ADR 0007). While paused no ticks
+    /// pass, so the match clocks stop too, and commands are refused.
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.inbound.send(Inbound::Pause(paused));
+    }
+
     /// True once the game loop has ended (match over and stop requested, or failed).
     pub fn finished(&self) -> bool {
         self.game.as_ref().is_none_or(|g| g.is_finished())
@@ -298,6 +310,8 @@ struct Game {
     publisher: Publisher,
     phase: Phase,
     pending: Vec<(PlayerId, sim::Command)>,
+    /// The host has paused the match ([`ServerHandle::set_paused`]).
+    paused: bool,
     /// The LAN advert, kept up to date with the open seats.
     advert: Option<discovery::Advert>,
 }
@@ -338,6 +352,7 @@ impl Game {
             publisher,
             phase: Phase::Lobby { starts_at: None },
             pending: Vec::new(),
+            paused: false,
             advert,
         }
     }
@@ -350,7 +365,7 @@ impl Game {
         while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
             let wait = match self.phase {
-                Phase::Running => next_tick.saturating_duration_since(now),
+                Phase::Running if !self.paused => next_tick.saturating_duration_since(now),
                 _ => Duration::from_millis(20),
             };
             match rx.recv_timeout(wait) {
@@ -369,6 +384,8 @@ impl Game {
                     next_tick = Instant::now();
                     self.broadcast_lobby();
                 }
+                // Resume from now, rather than catching up the pause.
+                Phase::Running if self.paused => next_tick = Instant::now(),
                 Phase::Running => {
                     // Catch up if we fell behind, but never by more than a second.
                     let mut steps = 0;
@@ -436,13 +453,30 @@ impl Game {
                     let seat = self.conns.get(&conn).and_then(|c| c.1);
                     if let (Some(who), Some(cmd), Phase::Running) = (seat, c.to_sim(), &self.phase)
                     {
-                        self.pending.push((who, cmd));
+                        if self.paused {
+                            // Refused rather than kept, so nobody can line
+                            // up moves to land together at the resume.
+                            if let Some((out, _)) = self.conns.get(&conn) {
+                                out.send(Downlink::Msg(ServerMsg::Rejected {
+                                    cmd: c,
+                                    reason: PAUSED.into(),
+                                }));
+                            }
+                        } else {
+                            self.pending.push((who, cmd));
+                        }
                     }
                 }
                 ClientMsg::Leave => self.leave(conn),
                 ClientMsg::Hello { .. } => {}
             },
             Inbound::Gone { conn } => self.leave(conn),
+            Inbound::Pause(p) => {
+                if self.paused != p {
+                    self.paused = p;
+                    self.broadcast_lobby();
+                }
+            }
         }
     }
 
@@ -564,6 +598,7 @@ impl Game {
                 .collect(),
             starts_in_ms,
             started,
+            paused: self.paused,
         };
         for (out, _) in self.conns.values() {
             out.send(Downlink::Msg(ServerMsg::Lobby(lobby.clone())));

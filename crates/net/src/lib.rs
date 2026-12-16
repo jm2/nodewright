@@ -12,7 +12,7 @@ pub mod server;
 pub mod tls;
 
 pub use link::{Link, LinkEvent, RemoteLink, connect};
-pub use server::{LocalLink, SeatKind, ServerConfig, ServerHandle, start};
+pub use server::{LocalLink, PAUSED, SeatKind, ServerConfig, ServerHandle, start};
 pub use tls::Fingerprint;
 
 /// The UDP port games listen on by default.

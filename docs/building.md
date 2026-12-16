@@ -159,8 +159,9 @@ On Android:
 - Back works as Esc. Text fields bring up the on-screen keyboard; tapping
   the field again finishes it.
 - No gamepads yet.
-- A match you host doesn't pause yet when the app goes to the background
-  (ADR 0007 asks for that).
+- A match the app hosts (solo or LAN) pauses while the app is in the
+  background, for everyone in it (ADR 0007): no ticks pass, the other
+  players see why, and their commands are refused until it's back.
 - LAN discovery isn't expected to work yet. Android only passes mDNS
   traffic to an app holding a Wi-Fi multicast lock (ADR 0008), and taking
   one needs Java (JNI). Joining by address works: the emulator joined a

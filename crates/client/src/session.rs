@@ -145,7 +145,7 @@ pub struct Toast {
 pub struct Session {
     link: Option<Mutex<Box<dyn Link>>>,
     // Kept alive for the game's lifetime; dropping it stops a hosted game.
-    _server: Option<Mutex<ServerHandle>>,
+    server: Option<Mutex<ServerHandle>>,
     browser: Option<Mutex<net::discovery::Browser>>,
     pub opts: Options,
     pub status: Status,
@@ -177,7 +177,7 @@ impl Session {
     pub fn empty(opts: Options) -> Session {
         Session {
             link: None,
-            _server: None,
+            server: None,
             browser: None,
             opts: opts.clone(),
             status: Status::Connecting,
@@ -261,7 +261,7 @@ impl Session {
                     self.hosting = Some((a, f));
                 }
                 self.link = Some(Mutex::new(Box::new(server.join_local(&self.opts.name))));
-                self._server = Some(Mutex::new(server));
+                self.server = Some(Mutex::new(server));
             }
             Err(e) => self.status = Status::Closed(format!("Couldn't start the game: {e}")),
         }
@@ -274,6 +274,19 @@ impl Session {
             r.win = w.win.to_sim();
         }
         r
+    }
+
+    /// Pause or resume a match this app hosts (solo or LAN); a joined one
+    /// is the host's to pause.
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(s) = &self.server {
+            s.lock().expect("server lock").set_paused(paused);
+        }
+    }
+
+    /// The host has paused the match.
+    pub fn paused(&self) -> bool {
+        self.lobby.as_ref().is_some_and(|l| l.paused)
     }
 
     pub fn you(&self) -> Option<PlayerId> {
@@ -361,6 +374,7 @@ impl Session {
                     .collect(),
                 starts_in_ms: None,
                 started: true,
+                paused: false,
             });
             let _ = d.publisher.delta(&d.world);
             let mut m = Mirror::new(d.world.w, d.world.h);
@@ -487,7 +501,11 @@ impl Session {
                     ]
                     .into_iter()
                     .find(|r| format!("{r:?}") == reason);
-                    let text = why.map_or("That move was refused.", crate::input::reject_text);
+                    let text = if reason == net::PAUSED {
+                        "The match is paused."
+                    } else {
+                        why.map_or("That move was refused.", crate::input::reject_text)
+                    };
                     self.toast(now, text, true);
                 }
             },
