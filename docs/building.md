@@ -128,12 +128,15 @@ Still open for the owner:
 scripts/build-android.sh      # dist/nodewright-VERSION-android.apk, for phones (arm64) and x86_64 emulators
 scripts/build-android.sh --abi x86_64 --profile release   # quicker, for an emulator
 adb install -r dist/nodewright-VERSION-android.apk
+BUNDLETOOL=~/bundletool-all-1.18.3.jar scripts/build-android.sh --bundle   # dist/nodewright-VERSION-android.aab, for Google Play
 ```
 
-It needs the Android SDK with build-tools and a platform, the NDK (both
-from Android Studio's SDK Manager or `sdkmanager`), and a JDK. The script
-uses `$ANDROID_HOME` if that folder exists, otherwise `~/Android/Sdk`, and
-the newest NDK, build-tools and platform in it. Like the desktop archives,
+It needs the Android SDK with build-tools and a platform, the NDK r28 or
+newer (both from Android Studio's SDK Manager or `sdkmanager`), and a JDK.
+The script uses `$ANDROID_HOME` if that folder exists, otherwise
+`~/Android/Sdk`, and the newest NDK, build-tools and platform in it
+(skipping previews such as `android-38.0-beta1`); the app targets that
+platform's API level. Like the desktop archives,
 the app carries LICENSE and THIRD-PARTY-LICENSES.txt (in its assets), so it
 needs cargo-about too; without it, only a `--profile release` test build
 goes ahead, with a warning.
@@ -171,7 +174,7 @@ On Android:
   Wi-Fi multicast lock (ADR 0008). The app takes one through JNI while the
   Join page looks for games or a game it hosts on the LAN is open, and
   lets it go after, since it costs battery. This is untested: the lock
-  code type-checks for Android but hasn't run on a device, and the
+  code builds for Android but hasn't run on a device, and the
   emulator's network can't show it working. Joining by address works: the
   emulator joined a server on the Linux host and played.
 
@@ -191,8 +194,48 @@ Release builds take `NODEWRIGHT_KEYSTORE`, `NODEWRIGHT_KEYSTORE_PASS` and
   needs keeping safe (or Google Play's app signing holding it).
 - **The package name.** `org.nodewright.nodewright` is a placeholder, like
   the macOS bundle identifier; it can't change once the app is published.
-- **Google Play** wants an Android App Bundle (`.aab`) rather than an APK.
-  bundletool can make one without Gradle. Not done yet.
+
+### Google Play
+
+Google Play takes an Android App Bundle (`.aab`) rather than an APK, and
+makes the APKs for each device from it. `--bundle` builds one in place of
+the APK. It needs [bundletool](https://github.com/google/bundletool/releases):
+set `BUNDLETOOL` to the path of its `bundletool-all-VERSION.jar`, or have a
+`bundletool` command on the path (Homebrew has one). The script links the
+manifest and resources with aapt2's `--proto-format`, lays them out as the
+bundle's one module (`base`) with the native libraries and assets, and signs
+the bundle with jarsigner from the JDK, with the same key as the APK.
+
+Play wants the bundle signed with an *upload key*, and signs the APKs it
+serves with an app signing key that it holds (Play App Signing), so a lost
+upload key can be replaced. Keep the debug key for local tests only; the
+script warns when it signs a bundle with it.
+
+Phones with 16 KB memory pages (Android 15 and later) can only load native
+code linked for them, and Play requires that of apps targeting Android 15
+or later. NDK r28 and later link that way by default (`llvm-readelf -lW libnodewright.so` shows
+`0x4000` alignment on each LOAD segment). The APK stores
+`libnodewright.so` compressed, and Android unpacks it on install
+(`extractNativeLibs`); in the APKs that Play makes from a bundle,
+bundletool stores it uncompressed and aligned to 16 KB, so it loads
+straight from the APK.
+
+To try a bundle on a device or emulator, have bundletool make the APKs and
+install the ones the device needs:
+
+```sh
+java -jar $BUNDLETOOL build-apks --bundle dist/nodewright-VERSION-android.aab --output target/android/nodewright.apks \
+    --ks target/android/debug.keystore --ks-pass pass:android --ks-key-alias androiddebugkey
+java -jar $BUNDLETOOL install-apks --apks target/android/nodewright.apks
+```
+
+**Tested** (bundletool 1.18.3, build-tools 37.0.0, NDK r30, platform
+android-37.0): the bundle builds and passes `bundletool validate`; `jarsigner
+-verify` accepts it; bundletool makes split APKs for arm64 and x86_64 and a
+universal APK from it, with the libraries as described above, and estimates a
+download of about 43 MB per device for a `--profile release` build. **Not
+tested yet:** installing those APKs on a device, and an upload to the Play
+Console.
 
 ## Icons
 
