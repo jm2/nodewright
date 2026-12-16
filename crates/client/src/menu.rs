@@ -18,6 +18,7 @@ use crate::palette;
 use crate::scene::{self, OnBoard, SceneState};
 use crate::session::{self, Mode, Options, Session, Status};
 use crate::settings::{BOARD_SIZES, NAME_MAX, Settings, Victory};
+use crate::{TOUCH_TARGET, touch_ui};
 
 /// Which screen the app is on.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
@@ -294,14 +295,23 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
 }
 
 // Touch screens get their own wording for the controls.
-const TOUCH: bool = cfg!(target_os = "android");
-const DONE_TYPING: &str = if TOUCH { "tap it again" } else { "press Enter" };
-const CHANGE: &str = if TOUCH { "Tap" } else { "Select" };
-const KEYS_HINT: &str = if TOUCH {
-    "Tap to choose    < > change    Back: back"
-} else {
-    "Up/Down choose    Left/Right change    Enter select    Esc back"
-};
+fn done_typing() -> &'static str {
+    if touch_ui() {
+        "tap it again"
+    } else {
+        "press Enter"
+    }
+}
+fn change() -> &'static str {
+    if touch_ui() { "Tap" } else { "Select" }
+}
+fn keys_hint() -> &'static str {
+    if touch_ui() {
+        "Tap to choose    < > change    Back: back"
+    } else {
+        "Up/Down choose    Left/Right change    Enter select    Esc back"
+    }
+}
 
 /// The value shown at the right of a row. `editing` is true for the field
 /// taking keystrokes.
@@ -352,14 +362,14 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
             + " Each AI also has its own style: builder, raider, turtle or balanced.",
         Humans => "Human seats, including yours. The match starts when they are all filled.".into(),
         AiSeats => "Extra seats played by the AI.".into(),
-        Name if m.editing => format!("Type your name, then {DONE_TYPING}."),
-        Name => format!("Shown to the other players. {CHANGE} it to change it."),
+        Name if m.editing => format!("Type your name, then {}.", done_typing()),
+        Name => format!("Shown to the other players. {} it to change it.", change()),
         Shadows => "Shadows from the key light. Turn them off for speed on older hardware.".into(),
         Bloom => "The glow around lights and walls. Turn it off for speed.".into(),
         Vsync => "Match the display's refresh rate. Off shows the highest frame rate, with some tearing.".into(),
         Fullscreen => "Borderless fullscreen on the current display.".into(),
         Volume => "How loud the game's sounds are.".into(),
-        Address if m.editing => format!("Type the host's address, then {DONE_TYPING}."),
+        Address if m.editing => format!("Type the host's address, then {}.", done_typing()),
         Address => format!(
             "The host's address, like 192.168.1.20. Port {} is assumed if you leave it out.",
             net::DEFAULT_PORT
@@ -469,12 +479,52 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
     commands.entity(root).despawn_children();
     let Some(page) = menu.page else { return };
 
+    let touch = touch_ui();
+    // On a touch screen a sub-page's Back sits beside its heading, not at
+    // the foot of the list, so a long page still fits a phone's height.
+    let header_back = touch && !page.overlay() && page != Page::Main;
     let rows = |p: &mut ChildSpawnerCommands| {
         for (i, &item) in menu.items.iter().enumerate() {
-            spawn_row(p, i, item);
+            if !(header_back && item == Item::Back) {
+                spawn_row(p, i, item);
+            }
         }
     };
     if page.overlay() {
+        let panel = (
+            Node {
+                width: px(500),
+                padding: UiRect::all(px(if touch { 20.0 } else { 28.0 })),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(12)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(if touch { 0.0 } else { 4.0 }),
+                ..default()
+            },
+            BackgroundColor(PANEL),
+            BorderColor::all(EDGE),
+            Hovered::default(),
+        );
+        let fill = |p: &mut ChildSpawnerCommands| {
+            p.spawn((
+                Text::new(page.heading()),
+                font(28.0),
+                TextColor(palette::TEXT),
+                HeadingText,
+            ));
+            p.spawn((
+                Text::new(""),
+                font(15.0),
+                TextColor(palette::MUTED),
+                SubText,
+                Node {
+                    margin: UiRect::bottom(px(14)),
+                    ..default()
+                },
+            ));
+            rows(p);
+            help_texts(p, touch);
+        };
         commands.entity(root).with_children(|r| {
             r.spawn((
                 Node {
@@ -485,44 +535,27 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
                 },
                 BackgroundColor(palette::BG.with_alpha(0.55)),
             ));
-            r.spawn((
-                Node {
+            if touch {
+                // Centred: a phone has little height to spare.
+                r.spawn(Node {
                     position_type: PositionType::Absolute,
-                    left: percent(50),
-                    top: percent(24),
-                    margin: UiRect::left(px(-250)),
-                    width: px(500),
-                    padding: UiRect::all(px(28)),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(12)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(4),
+                    width: percent(100),
+                    height: percent(100),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     ..default()
-                },
-                BackgroundColor(PANEL),
-                BorderColor::all(EDGE),
-                Hovered::default(),
-            ))
-            .with_children(|p| {
-                p.spawn((
-                    Text::new(page.heading()),
-                    font(28.0),
-                    TextColor(palette::TEXT),
-                    HeadingText,
-                ));
-                p.spawn((
-                    Text::new(""),
-                    font(15.0),
-                    TextColor(palette::MUTED),
-                    SubText,
-                    Node {
-                        margin: UiRect::bottom(px(14)),
-                        ..default()
-                    },
-                ));
-                rows(p);
-                help_texts(p);
-            });
+                })
+                .with_children(|c| {
+                    c.spawn(panel).with_children(fill);
+                });
+            } else {
+                let (mut node, colour, border, hovered) = panel;
+                node.position_type = PositionType::Absolute;
+                node.left = percent(50);
+                node.top = percent(24);
+                node.margin = UiRect::left(px(-250));
+                r.spawn((node, colour, border, hovered)).with_children(fill);
+            }
         });
         return;
     }
@@ -556,59 +589,60 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
             Pickable::IGNORE,
         ))
         .with_children(|c| {
-            c.spawn((
-                Text::new("OPEN-SOURCE LATTICE STRATEGY"),
-                font(13.0),
-                TextColor(ACCENT.with_alpha(0.65)),
-            ));
-            c.spawn((
-                Text::new("NODEWRIGHT"),
-                font(if page == Page::Main { 72.0 } else { 48.0 }),
-                TextColor(ACCENT),
-                TextShadow {
-                    offset: Vec2::new(0.0, 3.0),
-                    color: Color::srgba(0.2, 0.45, 1.0, 0.55),
-                },
-            ));
-            // A lattice wire under the title: a lit node and a fading line.
-            c.spawn(Node {
-                align_items: AlignItems::Center,
-                column_gap: px(0),
-                margin: UiRect::vertical(px(8)),
-                ..default()
-            })
-            .with_children(|w| {
-                w.spawn((
-                    Node {
-                        width: px(11),
-                        height: px(11),
-                        ..default()
-                    },
-                    UiTransform::from_rotation(Rot2::degrees(45.0)),
-                    BackgroundColor(ACCENT),
-                ));
-                w.spawn((
-                    Node {
-                        width: px(380),
-                        height: px(2),
-                        ..default()
-                    },
-                    BackgroundGradient::from(LinearGradient::to_right(vec![
-                        ColorStop::percent(ACCENT.with_alpha(0.9), 0.0),
-                        ColorStop::percent(ACCENT.with_alpha(0.0), 100.0),
-                    ])),
-                ));
-            });
-            if page == Page::Main {
+            // The title, in full on a desktop. A phone shows it smaller on
+            // the main page only, to leave room for the rows.
+            if !touch {
                 c.spawn((
-                    Text::new("Wire the grid. Hold your ground."),
-                    font(18.0),
-                    TextColor(palette::MUTED),
-                    Node {
-                        margin: UiRect::bottom(px(30)),
-                        ..default()
+                    Text::new("OPEN-SOURCE LATTICE STRATEGY"),
+                    font(13.0),
+                    TextColor(ACCENT.with_alpha(0.65)),
+                ));
+            }
+            if !touch || page == Page::Main {
+                c.spawn((
+                    Text::new("NODEWRIGHT"),
+                    font(match (page == Page::Main, touch) {
+                        (true, false) => 72.0,
+                        (false, _) => 48.0,
+                        (true, true) => 44.0,
+                    }),
+                    TextColor(ACCENT),
+                    TextShadow {
+                        offset: Vec2::new(0.0, 3.0),
+                        color: Color::srgba(0.2, 0.45, 1.0, 0.55),
                     },
                 ));
+                title_wire(c);
+            }
+            if page == Page::Main {
+                if !touch {
+                    c.spawn((
+                        Text::new("Wire the grid. Hold your ground."),
+                        font(18.0),
+                        TextColor(palette::MUTED),
+                        Node {
+                            margin: UiRect::bottom(px(30)),
+                            ..default()
+                        },
+                    ));
+                }
+            } else if header_back {
+                // Back, then the page's heading, on one line.
+                c.spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(12),
+                    ..default()
+                })
+                .with_children(|h| {
+                    if let Some(i) = menu.items.iter().position(|&i| i == Item::Back) {
+                        spawn_back(h, i);
+                    }
+                    h.spawn((
+                        Text::new(page.heading()),
+                        font(24.0),
+                        TextColor(palette::TEXT),
+                    ));
+                });
             } else {
                 c.spawn((
                     Text::new(page.heading()),
@@ -623,14 +657,44 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
             c.spawn((
                 Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(4),
+                    row_gap: px(if touch { 0.0 } else { 4.0 }),
                     ..default()
                 },
                 Hovered::default(),
             ))
             .with_children(rows);
-            help_texts(c);
+            if !touch {
+                help_texts(c, false);
+            }
         });
+        if touch {
+            // The help beside the rows: a landscape phone has width to spare.
+            r.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(24),
+                    height: percent(100),
+                    width: px(220),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|c| {
+                // On a panel: the board behind is bright in places.
+                c.spawn((
+                    Node {
+                        padding: UiRect::new(px(14), px(14), px(4), px(12)),
+                        border_radius: BorderRadius::all(px(8)),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                    BackgroundColor(SHADE.with_alpha(0.8)),
+                ))
+                .with_children(|p| help_texts(p, true));
+            });
+        }
         // A shade along the bottom for the footer lines.
         r.spawn((
             Node {
@@ -646,6 +710,8 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
             ])),
             Pickable::IGNORE,
         ));
+        // The version, and on a desktop the keys. A phone shows only the
+        // version, at the right, clear of the rows.
         r.spawn((
             Text::new(format!(
                 "v{}    Free software: GPL 3.0 or later",
@@ -655,33 +721,72 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
             TextColor(palette::MUTED),
             Node {
                 position_type: PositionType::Absolute,
-                left: percent(7),
-                bottom: px(16),
+                left: if touch { auto() } else { percent(7) },
+                right: if touch { px(24) } else { auto() },
+                bottom: px(if touch { 10.0 } else { 16.0 }),
                 ..default()
             },
         ));
-        r.spawn((
-            Text::new(KEYS_HINT),
-            font(12.0),
-            TextColor(palette::MUTED),
+        if !touch {
+            r.spawn((
+                Text::new(keys_hint()),
+                font(12.0),
+                TextColor(palette::MUTED),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(24),
+                    bottom: px(16),
+                    ..default()
+                },
+            ));
+        }
+    });
+}
+
+/// A lattice wire under the title: a lit node and a fading line.
+fn title_wire(c: &mut ChildSpawnerCommands) {
+    c.spawn(Node {
+        align_items: AlignItems::Center,
+        column_gap: px(0),
+        margin: UiRect::vertical(px(8)),
+        ..default()
+    })
+    .with_children(|w| {
+        w.spawn((
             Node {
-                position_type: PositionType::Absolute,
-                right: px(24),
-                bottom: px(16),
+                width: px(11),
+                height: px(11),
                 ..default()
             },
+            UiTransform::from_rotation(Rot2::degrees(45.0)),
+            BackgroundColor(ACCENT),
+        ));
+        w.spawn((
+            Node {
+                width: px(380),
+                height: px(2),
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_right(vec![
+                ColorStop::percent(ACCENT.with_alpha(0.9), 0.0),
+                ColorStop::percent(ACCENT.with_alpha(0.0), 100.0),
+            ])),
         ));
     });
 }
 
-fn help_texts(p: &mut ChildSpawnerCommands) {
+/// The help for the focused row and any problem to report. On a touch
+/// screen they sit in their own column, so they take no height. (The
+/// minimum height also keeps the help from collapsing while it's empty:
+/// it isn't laid out again when it fills.)
+fn help_texts(p: &mut ChildSpawnerCommands, touch: bool) {
     p.spawn((
         Text::new(""),
         font(15.0),
         TextColor(palette::MUTED),
         Node {
-            margin: UiRect::top(px(18)),
-            min_height: px(44),
+            margin: UiRect::top(px(if touch { 10.0 } else { 18.0 })),
+            min_height: px(44.0),
             max_width: px(460),
             ..default()
         },
@@ -695,17 +800,51 @@ fn help_texts(p: &mut ChildSpawnerCommands) {
     ));
 }
 
+/// A touch screen's Back button, beside the page heading. It's the page's
+/// Back item, so focus and the keys treat it as any other row.
+fn spawn_back(p: &mut ChildSpawnerCommands, i: usize) {
+    p.spawn((
+        Button,
+        observe(move |_: On<Activate>, mut m: ResMut<Menu>| m.queue.push((Item::Back, 0))),
+        Node {
+            height: px(TOUCH_TARGET),
+            min_width: px(TOUCH_TARGET),
+            padding: UiRect::horizontal(px(12)),
+            column_gap: px(8),
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(6)),
+            ..default()
+        },
+        BackgroundGradient::default(),
+        Hovered::default(),
+        MenuRow(i),
+    ))
+    .with_children(|b| {
+        b.spawn((Text::new("<"), font(21.0), TextColor(palette::MUTED)));
+        b.spawn((
+            Text::new(""),
+            font(21.0),
+            TextColor(palette::TEXT),
+            RowLabel(i),
+        ));
+    });
+}
+
 fn spawn_row(p: &mut ChildSpawnerCommands, i: usize, item: Item) {
     let kind = item.kind();
     let act =
         move |d: i32| observe(move |_: On<Activate>, mut m: ResMut<Menu>| m.queue.push((item, d)));
+    // Fingers need taller rows and wider arrows; the type shrinks a step
+    // so the longest values still fit.
+    let touch = touch_ui();
+    let (label_size, value_size) = if touch { (19.0, 17.0) } else { (21.0, 19.0) };
     p.spawn((
         Node {
-            width: px(460),
-            height: px(42),
+            width: px(if touch { 440.0 } else { 460.0 }),
+            height: px(if touch { TOUCH_TARGET } else { 42.0 }),
             align_items: AlignItems::Center,
             padding: UiRect::horizontal(px(12)),
-            column_gap: px(14),
+            column_gap: px(if touch { 10.0 } else { 14.0 }),
             border_radius: BorderRadius::all(px(6)),
             ..default()
         },
@@ -738,13 +877,13 @@ fn spawn_row(p: &mut ChildSpawnerCommands, i: usize, item: Item) {
         ))
         .with_child((
             Text::new(""),
-            font(21.0),
+            font(label_size),
             TextColor(palette::TEXT),
             RowLabel(i),
         ));
         let value = (
             Text::new(""),
-            font(19.0),
+            font(value_size),
             TextColor(palette::MUTED),
             RowValue(i),
         );
@@ -755,8 +894,8 @@ fn spawn_row(p: &mut ChildSpawnerCommands, i: usize, item: Item) {
                         Button,
                         act(d),
                         Node {
-                            width: px(26),
-                            height: px(30),
+                            width: px(if touch { TOUCH_TARGET } else { 26.0 }),
+                            height: if touch { percent(100) } else { px(30) },
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
@@ -765,13 +904,13 @@ fn spawn_row(p: &mut ChildSpawnerCommands, i: usize, item: Item) {
                 };
                 r.spawn(arrow(-1)).with_child((
                     Text::new("<"),
-                    font(19.0),
+                    font(value_size),
                     TextColor(palette::MUTED),
                 ));
                 r.spawn(value);
                 r.spawn(arrow(1)).with_child((
                     Text::new(">"),
-                    font(19.0),
+                    font(value_size),
                     TextColor(palette::MUTED),
                 ));
             }

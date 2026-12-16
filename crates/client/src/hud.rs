@@ -14,6 +14,7 @@ use crate::menu::{Menu, Page, Screen};
 use crate::palette;
 use crate::session::{Session, Status, clock_text};
 use crate::touch::Gestures;
+use crate::{TOUCH_TARGET, touch_ui};
 
 #[derive(Resource)]
 pub struct UiCamera(pub Entity);
@@ -334,6 +335,9 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
                 right: px(14),
                 bottom: px(14),
                 padding: UiRect::axes(px(14), px(8)),
+                // As tall as the tool buttons on a touch screen.
+                min_height: px(if touch_ui() { TOUCH_TARGET } else { 0.0 }),
+                align_items: AlignItems::Center,
                 border: UiRect::all(px(1)),
                 border_radius: BorderRadius::all(px(7)),
                 ..default()
@@ -642,11 +646,15 @@ pub fn update(
             if affordable { 0.92 } else { 0.45 },
         );
     }
+    // The key for each tool, and its cost; a touch screen has no keys.
+    let keys = !touch_ui();
     for (mut t, tt) in &mut texts.p6() {
         let (tool, key, _) = Tool::TRAY[tt.0];
-        t.0 = match cost(tool) {
-            Some(c) => format!("[{key}]  {}", energy_text(c)),
-            None => format!("[{key}]"),
+        t.0 = match (cost(tool), keys) {
+            (Some(c), true) => format!("[{key}]  {}", energy_text(c)),
+            (Some(c), false) => energy_text(c),
+            (None, true) => format!("[{key}]"),
+            (None, false) => String::new(),
         };
     }
 }
@@ -685,7 +693,8 @@ pub fn show_orders(
             bg.0 = want;
         }
     }
-    let line = match (matches!(ptr.tool, Tool::Drone(_)), touch.seen) {
+    let fingers = touch.seen || touch_ui();
+    let line = match (matches!(ptr.tool, Tool::Drone(_)), fingers) {
         (true, false) => ORDER_HELP,
         (false, false) => CAMERA_HELP,
         (true, true) => TOUCH_ORDER_HELP,

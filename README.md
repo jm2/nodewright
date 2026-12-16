@@ -66,11 +66,14 @@ nodewright --ai 3 --screenshot shot.png --after 30 [--res 1920x1080] \
            [--view X,Y,ZOOM,YAW] [--cursor PX,PY --tool 1] \
            [--iso iso.png [--iso-view X,Y,CELLS]]
 nodewright --menu --screenshot menu.png --after 5 [--page skirmish|host|join|settings]
+nodewright --touch --menu --screenshot phone.png --after 5 --res 2400x1080 --density 2.625
 ```
 
 `--iso` also saves the same moment in an isometric view without the
 interface: the whole board, or CELLS cells across, centred on X,Y. Repeat it
-for more views.
+for more views. `--touch` uses the touch-screen layout (as on Android), and
+`--density` sizes the interface as a phone of that density would (2.625 is
+a 420 dpi phone).
 
 `NODEWRIGHT_CONFIG=DIR` keeps settings in another folder (tests, portable
 installs). `nodewright --write-sounds DIR` saves the game's sounds (all

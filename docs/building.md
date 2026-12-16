@@ -149,11 +149,13 @@ skip it.
 On Android:
 
 - Settings live in the app's private storage.
-- The interface is laid out for 1024×600 rather than 1280×720, so it shows
-  larger on phones, shrinks to fit the screen, and keeps clear of the
-  system bars (the safe area Android reports). On a landscape phone the
-  tool buttons come out about 30 dp tall, under Android's 48 dp guideline:
-  worth checking on a real phone.
+- The interface has a touch layout, made for a landscape phone of about
+  760×360 dp: menu rows, arrows, tool buttons and the Menu button are at
+  least 48 dp (Android's guideline), a sub-page's Back sits beside its
+  heading, and the help for the selected row is in a column at the right.
+  It shrinks only on smaller screens, and keeps clear of the system bars
+  (the safe area Android reports). `--touch --density D` shows it in a
+  desktop screenshot as a phone of that density would; see the README.
 - Back works as Esc. Text fields bring up the on-screen keyboard; tapping
   the field again finishes it.
 - No gamepads yet.
