@@ -2,6 +2,8 @@
 //! Nodewright, the game client: everything but the command line, which is
 //! in main.rs (desktop). The Android build starts it from crates/android.
 
+#[cfg(target_os = "android")]
+mod android;
 mod camera;
 mod claims;
 mod hud;
@@ -454,6 +456,7 @@ pub fn run(cli: Launch) {
                 fit_ui,
                 soft_keyboard,
                 pause_in_background,
+                multicast_lock,
                 sound::listen,
                 sound::play,
                 sound::volume,
@@ -542,6 +545,51 @@ fn safe_insets(w: &Window) -> Option<[f32; 4]> {
 #[cfg(not(target_os = "android"))]
 fn safe_insets(_: &Window) -> Option<[f32; 4]> {
     None
+}
+
+/// Whether this app holds the platform's multicast lock: Android drops
+/// multicast on Wi-Fi unless an app holds one, and mDNS is multicast
+/// (ADR 0008). Elsewhere the lock is nothing.
+#[derive(Default)]
+enum Multicast {
+    #[default]
+    Off,
+    Held(MulticastLock),
+    /// Asked for and refused; not asked again until it's no longer wanted.
+    Failed,
+}
+
+#[cfg(target_os = "android")]
+use android::MulticastLock;
+
+#[cfg(not(target_os = "android"))]
+struct MulticastLock;
+
+#[cfg(not(target_os = "android"))]
+impl MulticastLock {
+    fn acquire() -> Result<MulticastLock, String> {
+        Ok(MulticastLock)
+    }
+}
+
+/// Hold the multicast lock while the Join page or `--discover` looks for
+/// games, or a game hosted here advertises itself, and only then: it costs
+/// a phone battery.
+fn multicast_lock(menu: Res<Menu>, s: Res<Session>, mut lock: Local<Multicast>) {
+    let want = menu.browsing() || s.on_lan();
+    match (&*lock, want) {
+        (Multicast::Off, true) => {
+            *lock = match MulticastLock::acquire() {
+                Ok(l) => Multicast::Held(l),
+                Err(e) => {
+                    warn!("No Wi-Fi multicast lock, so LAN discovery may not work: {e}");
+                    Multicast::Failed
+                }
+            }
+        }
+        (Multicast::Held(_) | Multicast::Failed, false) => *lock = Multicast::Off,
+        _ => {}
+    }
 }
 
 /// A phone stops a game in the background, so a match this app hosts

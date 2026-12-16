@@ -37,6 +37,15 @@
 - Joiners see the `name` property, so the daemon's own conflict renames
   (a " (2)" suffix on the instance or host name) don't reach the player.
 
+## Implementation notes (2026-12-16)
+
+- Android: the client takes the Wi-Fi multicast lock through JNI
+  (`WifiManager.createMulticastLock`, crates/client/src/android.rs), not
+  `NsdManager`, so desktop and Android share the `mdns-sd` code. It's held
+  only while the Join page (or `--discover`) is browsing or a game hosted
+  on the LAN is open, as Android advises, since it keeps the Wi-Fi radio
+  from filtering multicast.
+
 ## Consequences
 
 Three join paths cover home networks, venues that block multicast, and

@@ -150,6 +150,11 @@ impl Menu {
         self.editing
     }
 
+    /// The Join page is looking for games on the LAN.
+    pub fn browsing(&self) -> bool {
+        self.browser.is_some()
+    }
+
     /// The row with the focus.
     pub fn focus(&self) -> usize {
         self.focus

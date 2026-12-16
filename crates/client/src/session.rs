@@ -267,6 +267,12 @@ impl Session {
         }
     }
 
+    /// This session uses LAN discovery: it's looking for a game
+    /// (`--discover`) or hosting one others can find.
+    pub fn on_lan(&self) -> bool {
+        self.browser.is_some() || self.hosting.is_some()
+    }
+
     /// The rules in play: the default ruleset with the host's win settings.
     pub fn rules(&self) -> sim::Ruleset {
         let mut r = sim::Ruleset::default();

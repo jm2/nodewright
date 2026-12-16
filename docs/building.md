@@ -164,10 +164,13 @@ On Android:
 - A match the app hosts (solo or LAN) pauses while the app is in the
   background, for everyone in it (ADR 0007): no ticks pass, the other
   players see why, and their commands are refused until it's back.
-- LAN discovery isn't expected to work yet. Android only passes mDNS
-  traffic to an app holding a Wi-Fi multicast lock (ADR 0008), and taking
-  one needs Java (JNI). Joining by address works: the emulator joined a
-  server on the Linux host and played.
+- LAN discovery: Android only passes mDNS traffic to an app holding a
+  Wi-Fi multicast lock (ADR 0008). The app takes one through JNI while the
+  Join page looks for games or a game it hosts on the LAN is open, and
+  lets it go after, since it costs battery. This is untested: the lock
+  code type-checks for Android but hasn't run on a device, and the
+  emulator's network can't show it working. Joining by address works: the
+  emulator joined a server on the Linux host and played.
 
 **Tested** on the emulator (Android 14, x86_64, rendering through the host
 GPU, a 2400×1080 landscape phone screen): the menu, a skirmish, taps, node
