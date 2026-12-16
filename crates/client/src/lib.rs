@@ -563,7 +563,8 @@ fn safe_insets(_: &Window) -> Option<[f32; 4]> {
 enum Multicast {
     #[default]
     Off,
-    Held(MulticastLock),
+    /// Never read: dropping it lets the lock go.
+    Held { _lock: MulticastLock },
     /// Asked for and refused; not asked again until it's no longer wanted.
     Failed,
 }
@@ -589,14 +590,14 @@ fn multicast_lock(menu: Res<Menu>, s: Res<Session>, mut lock: Local<Multicast>) 
     match (&*lock, want) {
         (Multicast::Off, true) => {
             *lock = match MulticastLock::acquire() {
-                Ok(l) => Multicast::Held(l),
+                Ok(l) => Multicast::Held { _lock: l },
                 Err(e) => {
                     warn!("No Wi-Fi multicast lock, so LAN discovery may not work: {e}");
                     Multicast::Failed
                 }
             }
         }
-        (Multicast::Held(_) | Multicast::Failed, false) => *lock = Multicast::Off,
+        (Multicast::Held { .. } | Multicast::Failed, false) => *lock = Multicast::Off,
         _ => {}
     }
 }
