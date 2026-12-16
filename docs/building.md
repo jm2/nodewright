@@ -133,7 +133,10 @@ adb install -r dist/nodewright-VERSION-android.apk
 It needs the Android SDK with build-tools and a platform, the NDK (both
 from Android Studio's SDK Manager or `sdkmanager`), and a JDK. The script
 uses `$ANDROID_HOME` if that folder exists, otherwise `~/Android/Sdk`, and
-the newest NDK, build-tools and platform in it.
+the newest NDK, build-tools and platform in it. Like the desktop archives,
+the app carries LICENSE and THIRD-PARTY-LICENSES.txt (in its assets), so it
+needs cargo-about too; without it, only a `--profile release` test build
+goes ahead, with a warning.
 
 The game is the native library `libnodewright.so` (`crates/android`), run
 by Android's NativeActivity. With no Java code in the app, the script puts
@@ -192,7 +195,20 @@ ImageMagick, and re-rendering unchanged sources gives the same bytes.
 
 ## Continuous builds
 
-None yet: the repository has no remote. Once it has one, the Linux, Windows
-and Android builds can come from one Linux job (`scripts/package.sh`,
-`scripts/build-android.sh`), and the macOS one from a macOS job running
-`scripts/bundle-macos.sh`.
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
+request:
+
+- **Linux:** `cargo fmt --check`, clippy with warnings as errors, and
+  `cargo test`.
+- **Licences:** cargo-deny (`deny.toml`) checks that every dependency's
+  licence is on the same list as `packaging/about.toml` and that every crate
+  comes from crates.io. A second, non-blocking job reports security
+  advisories.
+- **Windows:** a `cargo check` of both binaries against the MinGW target.
+- **Android:** `scripts/build-android.sh --abi arm64-v8a --profile release`.
+  The APK is kept as the run's `nodewright-android-arm64` download, signed
+  with a throwaway debug key: each run's key differs, so uninstall the
+  previous one before installing the next.
+
+Not in CI yet: release archives (`scripts/package.sh`) and the macOS bundle,
+which needs a macOS runner (`scripts/bundle-macos.sh`).

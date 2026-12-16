@@ -25,6 +25,8 @@ targets = [
     "x86_64-pc-windows-msvc",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
+    "aarch64-linux-android",
+    "x86_64-linux-android",
 ]
 
 # Our own crates are GPL-3.0-or-later; LICENSE covers them.

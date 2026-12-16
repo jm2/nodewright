@@ -3,8 +3,8 @@
 # Build the Android app: dist/nodewright-VERSION-android.apk
 # Usage: scripts/build-android.sh [--abi arm64-v8a|x86_64]... [--profile dist|release]
 #   Default: both ABIs (phones, and x86_64 emulators), the dist profile.
-# Needs the Android SDK (build-tools, a platform) and NDK; see
-# docs/building.md. Signs with a debug key unless NODEWRIGHT_KEYSTORE is set
+# Needs the Android SDK (build-tools, a platform) and NDK, and cargo-about
+# for the licence notices; see docs/building.md. Signs with a debug key unless NODEWRIGHT_KEYSTORE is set
 # (with NODEWRIGHT_KEYSTORE_PASS and NODEWRIGHT_KEY_ALIAS).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -64,6 +64,18 @@ sed "s/@VERSION@/$version/g" packaging/android/AndroidManifest.xml > "$work/Andr
     --version-code "$code" --version-name "$version"
 mkdir -p "$work/apk/assets"
 cp LICENSE "$work/apk/assets/"
+# The licence of every crate in the app, as the desktop archives carry
+# (scripts/package.sh). A release must have it; a quick test build may skip it.
+if command -v cargo-about >/dev/null; then
+    notices=$work/apk/assets/THIRD-PARTY-LICENSES.txt
+    cargo about generate -c packaging/about.toml --workspace packaging/about.hbs -o "$notices"
+    { printf -- '-%.0s' {1..80}; printf '\n'; cat packaging/fira-mono-OFL.txt; } >> "$notices"
+elif [ "$profile" = dist ]; then
+    echo "needs cargo-about for the licence notices: cargo install cargo-about" >&2
+    exit 1
+else
+    echo "warning: no cargo-about, so this build has no third-party licence notices" >&2
+fi
 (cd "$work/apk" && zip -qr ../unsigned.apk lib assets)
 "$tools/zipalign" -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
 
