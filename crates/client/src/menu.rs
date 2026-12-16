@@ -294,6 +294,26 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
     }
 }
 
+/// A phone hosting a match (or playing one alone) runs the whole
+/// simulation, so past these it may struggle (ADR 0007). They're where
+/// the settings warn, not hard limits.
+pub const PHONE_PLAYERS: usize = 8;
+pub const PHONE_BOARD: u16 = 64;
+
+/// The warning for a match set up past what suits a phone, if it is.
+fn heavy_for_a_phone(page: Page, s: &Settings) -> Option<String> {
+    let players = match page {
+        Page::Skirmish => 1 + s.opponents,
+        Page::Host => s.humans + s.host_ais,
+        _ => return None,
+    };
+    (players > PHONE_PLAYERS || s.size > PHONE_BOARD).then(|| {
+        format!(
+            "A phone may run slowly with more than {PHONE_PLAYERS} players or a board over {PHONE_BOARD} x {PHONE_BOARD}."
+        )
+    })
+}
+
 // Touch screens get their own wording for the controls.
 fn done_typing() -> &'static str {
     if touch_ui() {
@@ -668,32 +688,37 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
             }
         });
         if touch {
-            // The help beside the rows: a landscape phone has width to spare.
+            // The help beside the rows: a landscape phone has width to
+            // spare. A shade from the right edge keeps it readable over the
+            // board. (Not a panel: Bevy keeps a text node at the height it
+            // first had, so a panel wouldn't grow with the help.)
+            r.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(0),
+                    width: percent(42),
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundGradient::from(LinearGradient::to_left(vec![
+                    ColorStop::percent(SHADE.with_alpha(0.9), 0.0),
+                    ColorStop::percent(SHADE.with_alpha(0.75), 60.0),
+                    ColorStop::percent(SHADE.with_alpha(0.0), 100.0),
+                ])),
+                Pickable::IGNORE,
+            ));
             r.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     right: px(24),
-                    height: percent(100),
+                    top: px(56),
                     width: px(220),
                     flex_direction: FlexDirection::Column,
-                    justify_content: JustifyContent::Center,
                     ..default()
                 },
                 Pickable::IGNORE,
             ))
-            .with_children(|c| {
-                // On a panel: the board behind is bright in places.
-                c.spawn((
-                    Node {
-                        padding: UiRect::new(px(14), px(14), px(4), px(12)),
-                        border_radius: BorderRadius::all(px(8)),
-                        flex_direction: FlexDirection::Column,
-                        ..default()
-                    },
-                    BackgroundColor(SHADE.with_alpha(0.8)),
-                ))
-                .with_children(|p| help_texts(p, true));
-            });
+            .with_children(|c| help_texts(c, true));
         }
         // A shade along the bottom for the footer lines.
         r.spawn((
@@ -775,10 +800,11 @@ fn title_wire(c: &mut ChildSpawnerCommands) {
     });
 }
 
-/// The help for the focused row and any problem to report. On a touch
-/// screen they sit in their own column, so they take no height. (The
-/// minimum height also keeps the help from collapsing while it's empty:
-/// it isn't laid out again when it fills.)
+/// The help for the focused row, then any problem or warning in its own
+/// colour. They're one block of text, so a note can't land on top of help
+/// that wraps further than it was measured to. On a touch screen it sits
+/// in its own column, so it takes no height. (The minimum height also
+/// keeps it from collapsing while it's empty.)
 fn help_texts(p: &mut ChildSpawnerCommands, touch: bool) {
     p.spawn((
         Text::new(""),
@@ -791,9 +817,9 @@ fn help_texts(p: &mut ChildSpawnerCommands, touch: bool) {
             ..default()
         },
         HelpText,
-    ));
-    p.spawn((
-        Text::new(""),
+    ))
+    .with_child((
+        TextSpan::new(""),
         font(15.0),
         TextColor(Color::srgb(1.0, 0.72, 0.55)),
         NoteText,
@@ -942,7 +968,7 @@ pub fn refresh(
         Query<(&RowLabel, &mut Text, &mut TextColor)>,
         Query<(&RowValue, &mut Text, &mut TextColor)>,
         Query<&mut Text, With<HelpText>>,
-        Query<&mut Text, With<NoteText>>,
+        Query<&mut TextSpan, With<NoteText>>,
         Query<&mut Text, With<HeadingText>>,
         Query<&mut Text, With<SubText>>,
     )>,
@@ -1017,7 +1043,14 @@ pub fn refresh(
     {
         t.0 = help_line;
     }
-    let note = menu.note.clone().unwrap_or_default();
+    let note = menu
+        .note
+        .clone()
+        .or_else(|| {
+            let page = menu.page?;
+            touch_ui().then(|| heavy_for_a_phone(page, &settings))?
+        })
+        .map_or(String::new(), |n| format!("\n\n{n}"));
     if let Ok(mut t) = texts.p3().single_mut()
         && t.0 != note
     {
@@ -1487,6 +1520,29 @@ pub fn in_game(screen: Res<Screen>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phones_warn_past_eight_players_or_64_cells() {
+        let s = Settings {
+            opponents: 7,
+            humans: 4,
+            host_ais: 4,
+            size: 64,
+            ..Settings::default()
+        };
+        assert_eq!(heavy_for_a_phone(Page::Skirmish, &s), None);
+        assert_eq!(heavy_for_a_phone(Page::Host, &s), None);
+        assert_eq!(heavy_for_a_phone(Page::Settings, &s), None);
+        let more = Settings {
+            opponents: 8,
+            host_ais: 5,
+            ..s.clone()
+        };
+        assert!(heavy_for_a_phone(Page::Skirmish, &more).is_some());
+        assert!(heavy_for_a_phone(Page::Host, &more).is_some());
+        let big = Settings { size: 96, ..s };
+        assert!(heavy_for_a_phone(Page::Skirmish, &big).is_some());
+    }
 
     #[test]
     fn addresses_get_the_default_port() {

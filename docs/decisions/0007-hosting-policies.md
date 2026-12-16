@@ -64,6 +64,10 @@ removed (a lobby setting).
   (the app gets one more frame after it) and resumes on `WillResume`.
   Desktops don't send these. A solo match pauses the same way, since it
   runs on the app's own server.
+- Phone limits are built as a warning, not a cap: on a touch screen, the
+  Skirmish and Host pages warn once a match is set up for more than 8
+  players or a board over 64×64 (`PHONE_PLAYERS`, `PHONE_BOARD` in the
+  client's menu). The defaults are within both.
 - Not handled yet: a phone OS may freeze a backgrounded app entirely, and
   remote players' connections then time out; reconnecting (above) is what
   would bring them back.

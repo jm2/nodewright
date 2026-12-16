@@ -159,6 +159,8 @@ On Android:
 - Back works as Esc. Text fields bring up the on-screen keyboard; tapping
   the field again finishes it.
 - No gamepads yet.
+- Setting up a match for more than 8 players or a board over 64×64 shows
+  a warning that a phone may run it slowly (ADR 0007); it's still allowed.
 - A match the app hosts (solo or LAN) pauses while the app is in the
   background, for everyone in it (ADR 0007): no ticks pass, the other
   players see why, and their commands are refused until it's back.
