@@ -303,16 +303,19 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
         ))
         .id();
 
-    // Frame rate and control hints, under the resource strip (clear of the
-    // tool tray however narrow the screen).
+    // The minimap, then the frame rate and control hints, under the
+    // resource strip (clear of the tool tray however narrow the screen).
+    let minimap = crate::minimap::spawn(&mut commands);
     let hints = commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            left: px(16),
+            left: px(14),
             top: px(58),
             flex_direction: FlexDirection::Column,
+            align_items: AlignItems::FlexStart,
             ..default()
         })
+        .add_child(minimap)
         .with_children(|p| {
             p.spawn((Text::new(""), font(12.0), TextColor(palette::MUTED), Fps));
             p.spawn((
@@ -346,6 +349,8 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
         ))
         .with_child((Text::new("Menu"), font(14.0), TextColor(palette::TEXT)))
         .id();
+    // Alert badges go over everything else.
+    let badges = crate::alerts::spawn(&mut commands);
 
     commands.entity(root).add_children(&[
         res,
@@ -356,6 +361,7 @@ pub fn setup(mut commands: Commands, cam: Res<UiCamera>) {
         lobby,
         hints,
         menu_button,
+        badges,
     ]);
 }
 

@@ -151,6 +151,21 @@ Goal: always know who owns what and what will happen if you click.
   or a selected object. Models can be scaled down at high zoom.
 - **Alerts:** an edge-of-screen indicator and a sound for "node under
   attack" and "core integrity draining".
+
+  Built so far (2026-12-16, `client/src/minimap.rs` and `alerts.rs`): the
+  minimap sits at the top left, under the resource strip. It shows the
+  whole board north up: territory (yours a little brighter), cores as
+  framed badges, shards, drones as dots, alert pings, and the outline of
+  what the camera sees, which turns with the view. Pressing it moves the
+  view there; dragging keeps moving it. It's painted on the CPU, about 320
+  pixels across, 20 times a second. An alert is raised when one of your
+  nodes is being sapped (its sap progress grows) or your core loses
+  integrity; nearby trouble of the same kind is one alert, and it fades
+  4 s after the last sign. While it's off screen, a round badge ("Node" or
+  "Core", amber or red) sits at the screen's edge with an arrow towards
+  it, and pressing the badge takes the view there. Not built: pings from
+  other players, the compass for a rotating minimap (the "N" mark is
+  fixed, as the minimap doesn't rotate yet), and alerts for allies.
 - **Touch:**
   - one-finger pan; pinch to zoom; two-finger twist to rotate;
   - tap selects; long-press opens orders;
@@ -342,7 +357,8 @@ as WAV files to listen to.
 Each sound has a minimum gap between plays (alarms several seconds), so busy
 moments don't turn to noise. Events elsewhere on the board are silent; the
 menu's backdrop match is silent. A Sound setting (0–10) sets the volume.
-Not built: positional sound, music, and the edge-of-screen alert indicator.
+The edge-of-screen alert badges are built (see *Alerts* above). Not built:
+positional sound and music.
 
 ## 7. Scale (16+ players)
 

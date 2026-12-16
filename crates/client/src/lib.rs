@@ -2,6 +2,7 @@
 //! Nodewright, the game client: everything but the command line, which is
 //! in main.rs (desktop). The Android build starts it from crates/android.
 
+mod alerts;
 #[cfg(target_os = "android")]
 mod android;
 mod camera;
@@ -9,6 +10,7 @@ mod claims;
 mod hud;
 mod input;
 mod menu;
+mod minimap;
 mod palette;
 mod playback;
 mod scene;
@@ -398,6 +400,7 @@ pub fn run(cli: Launch) {
         .insert_resource(camera::VirtualCursor(cli.cursor))
         .init_resource::<input::Preview>()
         .init_resource::<touch::Gestures>()
+        .init_resource::<alerts::Alerts>()
         .init_resource::<sound::SoundQueue>()
         // Sharper shadow edges than the default 2048; phones keep the default.
         .insert_resource(bevy::light::DirectionalLightShadowMap {
@@ -433,6 +436,7 @@ pub fn run(cli: Launch) {
                 menu::navigate,
                 menu::act,
                 touch::read,
+                minimap::steer.run_if(menu::playing),
                 camera::control.run_if(menu::playing),
                 camera::apply,
                 input::pick_and_act.run_if(menu::playing),
@@ -449,6 +453,11 @@ pub fn run(cli: Launch) {
                 hud::show,
                 hud::update.run_if(menu::in_game),
                 hud::show_orders.run_if(menu::in_game),
+                (
+                    alerts::watch,
+                    (alerts::show, minimap::draw).run_if(menu::in_game),
+                )
+                    .chain(),
                 hud::recolour_swatches,
                 menu::build,
                 menu::refresh,

@@ -25,7 +25,8 @@ Status: early prototype. Working so far:
 - `crates/net`: the authoritative server, QUIC links and LAN discovery.
 - `crates/client`: the Bevy game client (art direction D in
   [docs/art](docs/art/README.md)): board, territory, units, the RTS camera,
-  placement with local previews, HUD and lobby, and the main menu.
+  placement with local previews, HUD, minimap and alerts, lobby, and the
+  main menu.
 
 ```sh
 cargo run --release --bin nodewright                       # the main menu
@@ -47,7 +48,9 @@ Playing: 1 node, 2 rigger, 3 lancer, 4 sapper, Esc or right-click to cancel.
 With a drone tool, click your territory to launch one, or click elsewhere
 (Shift-click anywhere) to give all drones of that kind a standing order:
 sappers drain rival nodes near there, lancers guard it, riggers mend near it
-first. X (gamepad X) cancels the order.
+first. X (gamepad X) cancels the order. Click or drag on the minimap (top
+left) to move the view; when one of your nodes or your core is under attack
+off screen, a badge at the edge points to it, and clicking it goes there.
 Hold the button with the node tool to lay a chain. Wheel zooms (the view tilts
 down to a map as you pull out), Q/E or the horizontal wheel rotates, WASD or
 middle-drag pans, Tab toggles the overview. A gamepad's right stick zooms and

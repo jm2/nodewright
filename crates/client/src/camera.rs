@@ -76,6 +76,12 @@ impl Rig {
         self.board
     }
 
+    /// Glide to look at a point on the board (the minimap, an alert).
+    pub fn go_to(&mut self, focus: Vec2) {
+        self.target_focus = focus;
+        self.clamp();
+    }
+
     /// Move towards the targets with frame-rate-independent smoothing.
     pub fn glide(&mut self, dt: f32, rate: f32) {
         let a = 1.0 - (-rate * dt).exp();
