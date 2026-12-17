@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Checks every push and pull request: formatting, lints, tests and
+# dependency licences on Linux; a Windows cross-build check; and the Android
+# app for phones, kept as a download (docs/building.md).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental builds only cost space on a fresh runner.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Format, lints and tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  licences:
+    name: Dependency licences and sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+
+  advisories:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    # A new advisory against a dependency shouldn't block unrelated work;
+    # it shows up here as a failed (but allowed) job.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  windows:
+    name: Windows cross-build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --target x86_64-pc-windows-gnu --bin nodewright --bin nodewright-server
+
+  android:
+    name: Android app (arm64 and x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      # The runner image has the Android SDK, NDKs and a JDK; the newest NDK
+      # links for 16 KB pages. One APK for phones and emulators, signed with
+      # a throwaway debug key: fine for trying on a phone.
+      - run: |
+          export ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          scripts/build-android.sh --profile release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodewright-android
+          path: dist/*.apk
+          if-no-files-found: error
