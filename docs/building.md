@@ -259,10 +259,11 @@ request:
   comes from crates.io. A second, non-blocking job reports security
   advisories.
 - **Windows:** a `cargo check` of both binaries against the MinGW target.
-- **Android:** `scripts/build-android.sh --abi arm64-v8a --profile release`.
-  The APK is kept as the run's `nodewright-android-arm64` download, signed
-  with a throwaway debug key: each run's key differs, so uninstall the
-  previous one before installing the next.
+- **Android:** `scripts/build-android.sh --profile release` with the
+  runner's newest NDK: one APK for phones (arm64) and x86_64 emulators,
+  kept as the run's `nodewright-android` download, signed with a throwaway
+  debug key: each run's key differs, so uninstall the previous one before
+  installing the next.
 
 Not in CI yet: release archives (`scripts/package.sh`) and the macOS bundle,
 which needs a macOS runner (`scripts/bundle-macos.sh`).
