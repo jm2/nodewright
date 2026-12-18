@@ -1,8 +1,9 @@
 # Building and releases
 
 Nodewright builds with stable Rust (via rustup) on Linux, Windows and macOS.
-The release archives are made on Linux: Linux natively, and Windows and
-Android by cross-compiling. macOS has to be built on a Mac.
+Releases are built by GitHub Actions, each package on its own platform:
+[packaging.md](packaging.md) lists them and how a release is made. This
+page covers building on your own machine.
 
 ## On your own machine
 
@@ -10,8 +11,8 @@ Android by cross-compiling. macOS has to be built on a Mac.
 cargo build --release          # target/release/nodewright and nodewright-server
 ```
 
-Every platform needs cmake and a C compiler, for the TLS library under the
-networking (aws-lc-rs).
+Every platform needs a C compiler, for the TLS library under the networking
+(aws-lc-rs).
 
 - **Linux** also needs the headers for sound, gamepads and Wayland. On Fedora:
   `dnf install alsa-lib-devel systemd-devel wayland-devel libxkbcommon-devel`.
@@ -22,21 +23,23 @@ networking (aws-lc-rs).
   Tools); if the aws-lc-rs build asks for NASM, its own build notes cover
   that. The build script puts the icon and version details in
   `nodewright.exe` with whichever resource compiler the toolchain has.
-- **macOS** needs Xcode's command line tools, and cmake (for example from
-  Homebrew).
+  Releases are built with MSYS2's free toolchain instead
+  ([below](#windows-with-msys2)).
+- **macOS** needs Xcode's command line tools.
 
-## Release archives
+## Quick archives
 
 ```sh
 scripts/package.sh            # Linux and Windows archives into dist/
 scripts/package.sh windows    # just one
 ```
 
-This builds the `dist` profile (release, stripped, thin LTO) and writes:
+This builds the `dist` profile (release, stripped, thin LTO), as the
+release packages do, and writes:
 
 | Archive | Contents |
 |---|---|
-| `nodewright-VERSION-linux-x86_64.tar.gz` | both binaries, `nodewright.desktop`, the icon |
+| `nodewright-VERSION-linux-x86_64.tar.gz` | both binaries, the desktop entry, AppStream metadata and icon (`io.github.jm2.Nodewright.*`) |
 | `nodewright-VERSION-windows-x86_64.zip` | `nodewright.exe` (no console window), `nodewright-server.exe` |
 | `nodewright-VERSION-source.tar.gz` | `git archive` of HEAD |
 
@@ -60,6 +63,20 @@ The game binary is large (about 118 MB on Linux and 103 MB on Windows, 38 to
 game doesn't use (glTF loading, animation, scenes) would shrink it. Not done
 yet.
 
+## Windows, with MSYS2
+
+```sh
+pacman -S mingw-w64-clang-x86_64-toolchain     # in MSYS2's CLANG64 shell (CLANGARM64: mingw-w64-clang-aarch64-toolchain)
+rustup target add x86_64-pc-windows-gnullvm    # aarch64-pc-windows-gnullvm on arm64
+scripts/package-windows.sh --installer         # the zip and, with Inno Setup 6, the installer
+```
+
+Releases build this way, for x64 and arm64: LLVM's MinGW toolchain from
+MSYS2, with Rust's `gnullvm` targets. Any DLL of MSYS2's that the programs
+import (the LLVM unwinder, for one) goes next to them, found from their
+import tables; the script also checks that the game opens no console
+window.
+
 ## Windows, from Linux
 
 ```sh
@@ -69,8 +86,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 `.cargo/config.toml` points the target at the MinGW-w64 linker and links the
-C runtime statically. Releases use the GNU target rather than MSVC: the
-MinGW toolchain is free software, while the MSVC target needs Microsoft's
+C runtime statically. Releases use the GNU ABI rather than MSVC: the
+MinGW toolchains are free software, while the MSVC target needs Microsoft's
 SDK and runtime libraries, which come under Microsoft's own licence.
 
 **Testing under Wine** (11.23 checked) works for most things:
@@ -99,12 +116,15 @@ Without a display, run it under `Xvfb`.
 ## macOS
 
 ```sh
-scripts/bundle-macos.sh       # on a Mac: dist/Nodewright.app and nodewright-VERSION-macos.zip
+scripts/bundle-macos.sh       # on a Mac: dist/Nodewright.app and dist/nodewright-macos.zip
+scripts/bundle-macos.sh --arch aarch64 --dmg   # Apple silicon only, in a disk image, as releases are
 ```
 
-The script builds for Apple silicon and Intel, joins the two into one
-binary, and makes the app bundle with the icon and `packaging/macos/Info.plist`.
-**It hasn't been run yet**, for want of a Mac.
+By default the script builds for Apple silicon and Intel and joins the two
+into one binary; `--arch` builds one. It makes the app bundle with the icon
+and `packaging/macos/Info.plist`, for macOS 11 and later. **It hasn't been
+run yet**, for want of a Mac: the release workflow's first run will be its
+test.
 
 Why not from Linux: several dependencies compile C code (the TLS library,
 BLAKE3, the audio bindings), and that needs Apple's SDK headers. The SDK
@@ -118,17 +138,17 @@ Still open for the owner:
   ("can't be verified") until the user right-clicks it and picks Open.
   Signing with a Developer ID and notarizing it needs a paid Apple Developer
   account.
-- **Bundle identifier.** `org.nodewright.Nodewright` is a placeholder. macOS
-  keys an app's permissions (such as local network access) to it, so pick
-  the final one before the first release.
+- **Bundle identifier.** `io.github.jm2.Nodewright`, the same app ID as the
+  Linux desktop entry and the Flatpak. macOS keys an app's permissions
+  (such as local network access) to it, so it mustn't change.
 
 ## Android
 
 ```sh
-scripts/build-android.sh      # dist/nodewright-VERSION-android.apk, for phones (arm64) and x86_64 emulators
+scripts/build-android.sh      # dist/nodewright-android.apk, for phones (arm64) and x86_64 emulators
 scripts/build-android.sh --abi x86_64 --profile release   # quicker, for an emulator
-adb install -r dist/nodewright-VERSION-android.apk
-BUNDLETOOL=~/bundletool-all-1.18.3.jar scripts/build-android.sh --bundle   # dist/nodewright-VERSION-android.aab, for Google Play
+adb install -r dist/nodewright-android.apk
+BUNDLETOOL=~/bundletool-all-1.18.3.jar scripts/build-android.sh --bundle   # dist/nodewright-android.aab, for Google Play
 ```
 
 It needs the Android SDK with build-tools and a platform, the NDK r28 or
@@ -187,13 +207,14 @@ yet:** a real phone (the arm64 build), speed on phone GPUs, and a real
 on-screen keyboard.
 
 Signing: the script makes a debug key in `target/android/debug.keystore`.
-Release builds take `NODEWRIGHT_KEYSTORE`, `NODEWRIGHT_KEYSTORE_PASS` and
-`NODEWRIGHT_KEY_ALIAS`. For the owner to decide before a release:
-
-- **The release key.** Every update must be signed with the same key, so it
-  needs keeping safe (or Google Play's app signing holding it).
-- **The package name.** `org.nodewright.nodewright` is a placeholder, like
-  the macOS bundle identifier; it can't change once the app is published.
+`NODEWRIGHT_KEYSTORE` names another keystore, with its password in
+`NODEWRIGHT_KEYSTORE_PASS` (and `NODEWRIGHT_KEY_ALIAS` and
+`NODEWRIGHT_KEY_PASS` if the key isn't the keystore's only one, or has its
+own password); the signing tools read the passwords from the environment.
+`--unsigned` leaves the APK unsigned, for the release workflow to sign with
+the project's key ([packaging.md](packaging.md#android-signing)), which
+every update must have. The package name is `io.github.jm2.nodewright`; it
+can't change once the app is published.
 
 ### Google Play
 
@@ -224,7 +245,7 @@ To try a bundle on a device or emulator, have bundletool make the APKs and
 install the ones the device needs:
 
 ```sh
-java -jar $BUNDLETOOL build-apks --bundle dist/nodewright-VERSION-android.aab --output target/android/nodewright.apks \
+java -jar $BUNDLETOOL build-apks --bundle dist/nodewright-android.aab --output target/android/nodewright.apks \
     --ks target/android/debug.keystore --ks-pass pass:android --ks-key-alias androiddebugkey
 java -jar $BUNDLETOOL install-apks --apks target/android/nodewright.apks
 ```
@@ -252,8 +273,8 @@ ImageMagick, and re-rendering unchanged sources gives the same bytes.
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
 request:
 
-- **Linux:** `cargo fmt --check`, clippy with warnings as errors, and
-  `cargo test`.
+- **Linux:** `cargo fmt --check`, clippy with warnings as errors,
+  `cargo test`, and shellcheck over `scripts/`.
 - **Licences:** cargo-deny (`deny.toml`) checks that every dependency's
   licence is on the same list as `packaging/about.toml` and that every crate
   comes from crates.io. A second, non-blocking job reports security
@@ -265,5 +286,10 @@ request:
   debug key: each run's key differs, so uninstall the previous one before
   installing the next.
 
-Not in CI yet: release archives (`scripts/package.sh`) and the macOS bundle,
-which needs a macOS runner (`scripts/bundle-macos.sh`).
+Every action is pinned to a full commit SHA, and the jobs check out without
+keeping GitHub's token. Dependabot (`.github/dependabot.yml`) proposes
+updates to those pins and to the crates, once a new version has been out for a
+week. `.github/workflows/advisories.yml` checks main's and the latest
+release's `Cargo.lock` for security advisories every day, and the release
+packages come from `.github/workflows/release.yml`
+([packaging.md](packaging.md)).

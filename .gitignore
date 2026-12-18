@@ -16,3 +16,12 @@ __pycache__/
 
 # Release archives (scripts/package.sh)
 /dist/
+# Flatpak builds (docs/packaging.md); cargo-sources.json is generated.
+/packaging/flatpak/cargo-sources.json
+/_flatpak/
+/.flatpak-builder/
+# Arch builds (packaging/arch/PKGBUILD)
+/packaging/arch/*.tar.*
+/packaging/arch/THIRD-PARTY-LICENSES.txt
+/packaging/arch/src/
+/packaging/arch/pkg/

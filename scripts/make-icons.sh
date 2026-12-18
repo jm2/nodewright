@@ -3,7 +3,9 @@
 # Render the app icons from the SVG sources in assets/icon/:
 #   nodewright.ico   Windows (16-256 px), embedded in the .exe
 #   nodewright.icns  macOS (16-1024 px), for Nodewright.app
-#   nodewright.png   1024 px, for Linux desktops (nodewright.svg ships too)
+#   nodewright.png   1024 px, for the Linux archive (nodewright.svg ships too)
+#   packaging/linux/icons/hicolor/  128-512 px for the Linux packages, which
+#                    install nodewright.svg as the scalable icon
 #   packaging/android/res/mipmap-*   Android launcher icons (the adaptive
 #                    icon's foreground comes from nodewright-foreground.svg)
 # The 16-32 px sizes come from nodewright-small.svg, which drops the detail
@@ -37,6 +39,11 @@ for kind, size in entries:
     body += kind.encode() + struct.pack(">I", len(png) + 8) + png
 open(out, "wb").write(b"icns" + struct.pack(">I", len(body) + 8) + body)
 PY
+for s in 128 256 512; do
+    d=../../packaging/linux/icons/hicolor/${s}x$s/apps
+    mkdir -p "$d"
+    cp "$work/$s.png" "$d/io.github.jm2.Nodewright.png"
+done
 res=../../packaging/android/res
 for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
     mkdir -p "$res/mipmap-${d%%:*}"

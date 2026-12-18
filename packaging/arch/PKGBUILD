@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Arch Linux. The sources come from scripts/dist.sh (crates vendored, so the
+# build is offline): copy dist/nodewright-VERSION.tar.gz,
+# dist/nodewright-VERSION-vendor.tar.xz and dist/THIRD-PARTY-LICENSES.txt
+# here, then run makepkg. pkgver must match Cargo.toml (scripts/release-check.sh).
+pkgname=nodewright
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="Real-time territory game on a lattice"
+arch=(x86_64 aarch64)
+url="https://github.com/jm2/nodewright"
+license=(GPL-3.0-or-later)
+# ALSA, udev and the Wayland client library are linked; the GPU, keyboard and
+# X11 libraries are loaded at run time.
+depends=(alsa-lib systemd-libs wayland gcc-libs glibc vulkan-icd-loader libxkbcommon hicolor-icon-theme)
+optdepends=('libxkbcommon-x11: X11 sessions'
+            'libx11: X11 sessions'
+            'libxcursor: X11 sessions'
+            'libxrandr: X11 sessions'
+            'libxi: X11 sessions'
+            'vulkan-driver: drawing through Vulkan')
+makedepends=(cargo wayland)
+# The dist profile already uses thin LTO and strips; makepkg's own LTO flags
+# would reach the C code that aws-lc builds.
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz" "$pkgname-$pkgver-vendor.tar.xz" THIRD-PARTY-LICENSES.txt)
+sha256sums=(SKIP SKIP SKIP)
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  mv ../vendor .
+  mkdir -p .cargo
+  printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' > .cargo/vendor.toml
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --frozen --config .cargo/vendor.toml --profile dist --bin nodewright --bin nodewright-server
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  cargo test --frozen --config .cargo/vendor.toml --profile dist -p sim -p proto
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/dist/nodewright target/dist/nodewright-server -t "$pkgdir/usr/bin/"
+  install -Dm644 packaging/linux/io.github.jm2.Nodewright.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 packaging/linux/io.github.jm2.Nodewright.metainfo.xml -t "$pkgdir/usr/share/metainfo/"
+  for icon in packaging/linux/icons/hicolor/*/apps/io.github.jm2.Nodewright.png; do
+    install -Dm644 "$icon" "$pkgdir/usr/share/${icon#packaging/linux/}"
+  done
+  install -Dm644 assets/icon/nodewright.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.jm2.Nodewright.svg"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 LICENSE ../THIRD-PARTY-LICENSES.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

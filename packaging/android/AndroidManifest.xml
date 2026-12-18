@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Nodewright for Android (scripts/build-android.sh fills in the version).
      NativeActivity runs the game from libnodewright.so: the app has no Java
-     code. The package name is a placeholder until the project has a domain
-     (docs/building.md). -->
+     code. The package name follows the app ID of the other builds
+     (io.github.jm2.Nodewright); it can't change once the app is published. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.nodewright.nodewright">
+    package="io.github.jm2.nodewright">
 
     <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>

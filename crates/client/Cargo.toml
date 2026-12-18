@@ -27,6 +27,72 @@ ndk-context = "0.1"
 [build-dependencies]
 embed-resource = "3"
 
+# The Linux packages: scripts/package-linux.sh deb|rpm builds the dist
+# profile, writes dist/THIRD-PARTY-LICENSES.txt and runs cargo-deb or
+# cargo-generate-rpm with these. "target/release/" means the profile built.
+[package.metadata.deb]
+name = "nodewright"
+maintainer = "John-Michael Mulesa <jmulesa@gmail.com>"
+copyright = "2026, The Nodewright authors"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+A real-time territory game on a lattice: grow a network of nodes, close loops \
+to claim cells, and field drones to power, defend and break territory. Play \
+against the AI or over the LAN; nodewright-server hosts LAN games."""
+section = "games"
+priority = "optional"
+# $auto finds ALSA and udev; the window system and GPU libraries are loaded
+# at run time, so they're named here: Vulkan or EGL to draw, xkbcommon for
+# the keyboard, and Wayland's or X11's client libraries for the window.
+depends = "$auto, libvulkan1 | libegl1, libxkbcommon0"
+recommends = "libwayland-egl1, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, mesa-vulkan-drivers"
+assets = [
+  ["target/release/nodewright", "usr/bin/", "755"],
+  ["target/release/nodewright-server", "usr/bin/", "755"],
+  ["../../packaging/linux/io.github.jm2.Nodewright.desktop", "usr/share/applications/", "644"],
+  ["../../packaging/linux/io.github.jm2.Nodewright.metainfo.xml", "usr/share/metainfo/", "644"],
+  ["../../packaging/linux/icons/hicolor/128x128/apps/io.github.jm2.Nodewright.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+  ["../../packaging/linux/icons/hicolor/256x256/apps/io.github.jm2.Nodewright.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+  ["../../packaging/linux/icons/hicolor/512x512/apps/io.github.jm2.Nodewright.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+  ["../../assets/icon/nodewright.svg", "usr/share/icons/hicolor/scalable/apps/io.github.jm2.Nodewright.svg", "644"],
+  ["../../README.md", "usr/share/doc/nodewright/", "644"],
+  ["../../dist/THIRD-PARTY-LICENSES.txt", "usr/share/doc/nodewright/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "nodewright"
+summary = "Real-time territory game on a lattice"
+release = "1"
+url = "https://github.com/jm2/nodewright"
+assets = [
+  { source = "target/release/nodewright", dest = "/usr/bin/nodewright", mode = "0755" },
+  { source = "target/release/nodewright-server", dest = "/usr/bin/nodewright-server", mode = "0755" },
+  { source = "../../packaging/linux/io.github.jm2.Nodewright.desktop", dest = "/usr/share/applications/io.github.jm2.Nodewright.desktop", mode = "0644" },
+  { source = "../../packaging/linux/io.github.jm2.Nodewright.metainfo.xml", dest = "/usr/share/metainfo/io.github.jm2.Nodewright.metainfo.xml", mode = "0644" },
+  { source = "../../packaging/linux/icons/hicolor/128x128/apps/io.github.jm2.Nodewright.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.github.jm2.Nodewright.png", mode = "0644" },
+  { source = "../../packaging/linux/icons/hicolor/256x256/apps/io.github.jm2.Nodewright.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.jm2.Nodewright.png", mode = "0644" },
+  { source = "../../packaging/linux/icons/hicolor/512x512/apps/io.github.jm2.Nodewright.png", dest = "/usr/share/icons/hicolor/512x512/apps/io.github.jm2.Nodewright.png", mode = "0644" },
+  { source = "../../assets/icon/nodewright.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.jm2.Nodewright.svg", mode = "0644" },
+  { source = "../../README.md", dest = "/usr/share/doc/nodewright/README.md", mode = "0644", doc = true },
+  { source = "../../LICENSE", dest = "/usr/share/licenses/nodewright/LICENSE", mode = "0644", doc = true },
+  { source = "../../dist/THIRD-PARTY-LICENSES.txt", dest = "/usr/share/licenses/nodewright/THIRD-PARTY-LICENSES.txt", mode = "0644", doc = true },
+]
+
+# As for the .deb: what's loaded at run time rather than linked.
+[package.metadata.generate-rpm.requires]
+"(vulkan-loader or mesa-libEGL)" = "*"
+libxkbcommon = "*"
+
+[package.metadata.generate-rpm.recommends]
+libwayland-egl = "*"
+libxkbcommon-x11 = "*"
+libX11 = "*"
+libX11-xcb = "*"
+libXcursor = "*"
+libXrandr = "*"
+libXi = "*"
+mesa-vulkan-drivers = "*"
+
 # Rendering code is float maths by nature, so the client doesn't take the
 # workspace's float_arithmetic ban (that guards the deterministic sim).
 [lints.clippy]

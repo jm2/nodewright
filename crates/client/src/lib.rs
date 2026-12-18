@@ -45,6 +45,10 @@ use settings::Settings;
 pub use sound::write_all as write_sounds;
 
 /// Command-line usage (desktop).
+/// The app's ID: the Linux packages' desktop entry, metainfo and icons, the
+/// Flatpak, and the macOS bundle identifier are named for it.
+pub const APP_ID: &str = "io.github.jm2.Nodewright";
+
 pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
                   [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
                   [--mode last|dominion|timed|endless] [--level easy|normal|hard]
@@ -347,6 +351,9 @@ pub fn run(cli: Launch) {
         WindowPlugin {
             primary_window: Some(Window {
                 title: "Nodewright".into(),
+                // The Wayland app ID and X11 window class: desktops match it to
+                // the installed io.github.jm2.Nodewright.desktop for the icon.
+                name: Some(APP_ID.into()),
                 resolution: WindowResolution::new(1600, 900),
                 present_mode: present_mode(&cli.settings),
                 mode: window_mode(&cli.settings),
@@ -585,7 +592,7 @@ impl MulticastLock {
     }
 }
 
-/// Hold the multicast lock while the Join page or `--discover` looks for
+/// Hold the multicast lock while the Join page or `--find` looks for
 /// games, or a game hosted here advertises itself, and only then: it costs
 /// a phone battery.
 fn multicast_lock(menu: Res<Menu>, s: Res<Session>, mut lock: Local<Multicast>) {

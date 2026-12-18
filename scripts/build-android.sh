@@ -1,27 +1,37 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build the Android app: dist/nodewright-VERSION-android.apk, or with
-# --bundle the Android App Bundle for Google Play, dist/nodewright-VERSION-android.aab
-# Usage: scripts/build-android.sh [--abi arm64-v8a|x86_64]... [--profile dist|release] [--bundle]
+# Build the Android app: dist/nodewright-android.apk, or with --bundle the
+# Android App Bundle for Google Play, dist/nodewright-android.aab, or with
+# --unsigned dist/nodewright-android-unsigned.apk for release.yml to sign.
+# Usage: scripts/build-android.sh [--abi arm64-v8a|x86_64]... [--profile dist|release] [--bundle|--unsigned]
 #   Default: both ABIs (phones, and x86_64 emulators), the dist profile.
 # Needs the Android SDK (build-tools, a platform) and NDK, and cargo-about
 # for the licence notices; --bundle needs bundletool too ($BUNDLETOOL, the
-# path to its jar, or a bundletool command). See docs/building.md. Signs with
-# a debug key unless NODEWRIGHT_KEYSTORE is set (with NODEWRIGHT_KEYSTORE_PASS
-# and NODEWRIGHT_KEY_ALIAS).
+# path to its jar, or a bundletool command). See docs/building.md.
+# Signs with a throwaway debug key unless NODEWRIGHT_KEYSTORE names a
+# keystore; then NODEWRIGHT_KEYSTORE_PASS holds its password, and
+# NODEWRIGHT_KEY_ALIAS and NODEWRIGHT_KEY_PASS the key's alias and password
+# if they aren't the keystore's only key and its password. The signing tools
+# read the passwords from the environment, never the command line.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-abis=(); profile=dist; bundle=
+abis=(); profile=dist; bundle=''; unsigned=''
 while [ $# -gt 0 ]; do
     case $1 in
     --abi) abis+=("$2"); shift 2 ;;
     --profile) profile=$2; shift 2 ;;
     --bundle) bundle=1; shift ;;
+    --unsigned) unsigned=1; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
 [ ${#abis[@]} -eq 0 ] && abis=(arm64-v8a x86_64)
+[ -n "$bundle" ] && [ -n "$unsigned" ] && { echo "--bundle and --unsigned don't go together" >&2; exit 2; }
+if [ -n "${NODEWRIGHT_KEYSTORE:-}" ] && [ -z "$unsigned" ]; then
+    [ -f "$NODEWRIGHT_KEYSTORE" ] || { echo "NODEWRIGHT_KEYSTORE is set but $NODEWRIGHT_KEYSTORE isn't there" >&2; exit 1; }
+    [ -n "${NODEWRIGHT_KEYSTORE_PASS:-}" ] || { echo "NODEWRIGHT_KEYSTORE needs NODEWRIGHT_KEYSTORE_PASS" >&2; exit 1; }
+fi
 
 # The SDK: $ANDROID_HOME if it exists, else Android Studio's default place.
 sdk=${ANDROID_HOME:-}
@@ -72,7 +82,7 @@ for abi in "${abis[@]}"; do
     env=${triple//-/_}
     clang=$llvm/$triple$api_min-clang
     export "CARGO_TARGET_${env^^}_LINKER=$clang" "CC_$env=$clang" "CXX_$env=$clang++" "AR_$env=$llvm/llvm-ar"
-    cargo build --profile "$profile" --target "$triple" -p nodewright-android
+    cargo build --locked --profile "$profile" --target "$triple" -p nodewright-android
     mkdir -p "$work/apk/lib/$abi"
     cp "target/$triple/$profile/libnodewright.so" "$work/apk/lib/$abi/"
     # Phones with 16 KB pages need each segment aligned to 16 KB, as NDK r28
@@ -99,9 +109,7 @@ cp LICENSE "$work/apk/assets/"
 # The licence of every crate in the app, as the desktop archives carry
 # (scripts/package.sh). A release must have it; a quick test build may skip it.
 if command -v cargo-about >/dev/null; then
-    notices=$work/apk/assets/THIRD-PARTY-LICENSES.txt
-    cargo about generate -c packaging/about.toml --workspace packaging/about.hbs -o "$notices"
-    { printf -- '-%.0s' {1..80}; printf '\n'; cat packaging/fira-mono-OFL.txt; } >> "$notices"
+    scripts/notices.sh "$work/apk/assets/THIRD-PARTY-LICENSES.txt"
 elif [ "$profile" = dist ]; then
     echo "needs cargo-about for the licence notices: cargo install cargo-about" >&2
     exit 1
@@ -109,13 +117,19 @@ else
     echo "warning: no cargo-about, so this build has no third-party licence notices" >&2
 fi
 
-ks=${NODEWRIGHT_KEYSTORE:-$work/debug.keystore}
-pass=${NODEWRIGHT_KEYSTORE_PASS:-android}
-alias=${NODEWRIGHT_KEY_ALIAS:-androiddebugkey}
-if [ ! -f "$ks" ] && [ -z "${NODEWRIGHT_KEYSTORE:-}" ]; then
-    keytool -genkeypair -keystore "$ks" -storepass android -keypass android \
-        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Nodewright debug" >/dev/null
+if [ -n "${NODEWRIGHT_KEYSTORE:-}" ]; then
+    ks=$NODEWRIGHT_KEYSTORE
+    export NODEWRIGHT_KEY_PASS=${NODEWRIGHT_KEY_PASS:-$NODEWRIGHT_KEYSTORE_PASS}
+    alias=${NODEWRIGHT_KEY_ALIAS:-}
+else
+    ks=$work/debug.keystore
+    export NODEWRIGHT_KEYSTORE_PASS=android NODEWRIGHT_KEY_PASS=android
+    alias=androiddebugkey
+    if [ ! -f "$ks" ] && [ -z "$unsigned" ]; then
+        keytool -genkeypair -keystore "$ks" -storepass:env NODEWRIGHT_KEYSTORE_PASS \
+            -keypass:env NODEWRIGHT_KEY_PASS -alias "$alias" -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Nodewright debug" >/dev/null
+    fi
 fi
 
 if [ -n "$bundle" ]; then
@@ -126,11 +140,16 @@ if [ -n "$bundle" ]; then
     (cd "$work/base" && unzip -q ../base.apk && mv AndroidManifest.xml manifest/)
     cp -r "$work/apk/lib" "$work/apk/assets" "$work/base/"
     (cd "$work/base" && zip -qr ../base.zip .)
-    out=dist/nodewright-$version-android.aab
+    out=dist/nodewright-android.aab
     "${bundletool[@]}" build-bundle --modules="$work/base.zip" --output="$out" --overwrite
     # Google Play takes a bundle signed with the upload key; it signs the
     # APKs it makes from it with the app signing key.
-    jarsigner -keystore "$ks" -storepass "$pass" "$out" "$alias" >/dev/null
+    if [ -z "$alias" ]; then # jarsigner needs the alias: the keystore's only key
+        alias=$(keytool -list -keystore "$ks" -storepass:env NODEWRIGHT_KEYSTORE_PASS -rfc | sed -n 's/^Alias name: //p')
+        [ "$(wc -l <<<"$alias")" -eq 1 ] || { echo "the keystore has several keys: set NODEWRIGHT_KEY_ALIAS" >&2; exit 1; }
+    fi
+    jarsigner -keystore "$ks" -storepass:env NODEWRIGHT_KEYSTORE_PASS -keypass:env NODEWRIGHT_KEY_PASS \
+        "$out" "$alias" >/dev/null
     if [ -z "${NODEWRIGHT_KEYSTORE:-}" ]; then
         echo "note: signed with the debug key; Google Play wants the upload key (NODEWRIGHT_KEYSTORE)" >&2
     fi
@@ -140,7 +159,14 @@ fi
 
 "${link[@]}" -o "$work/unsigned.apk"
 (cd "$work/apk" && zip -qr ../unsigned.apk lib assets)
+if [ -n "$unsigned" ]; then
+    out=dist/nodewright-android-unsigned.apk
+    "$tools/zipalign" -f -P 16 4 "$work/unsigned.apk" "$out"
+    ls -l "$out"
+    exit 0
+fi
 "$tools/zipalign" -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
-out=dist/nodewright-$version-android.apk
-"$tools/apksigner" sign --ks "$ks" --ks-pass "pass:$pass" --ks-key-alias "$alias" --out "$out" "$work/aligned.apk"
+out=dist/nodewright-android.apk
+"$tools/apksigner" sign --ks "$ks" --ks-pass env:NODEWRIGHT_KEYSTORE_PASS --key-pass env:NODEWRIGHT_KEY_PASS \
+    ${alias:+--ks-key-alias "$alias"} --out "$out" "$work/aligned.apk"
 ls -l "$out"

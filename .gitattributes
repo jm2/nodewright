@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Text files keep LF line endings in every checkout, Windows too: bash runs
+# the scripts there (release.yml), and the files the programs embed or ship
+# are then the same bytes on every platform.
+* text=auto eol=lf
+*.png binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.otf binary

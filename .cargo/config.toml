@@ -1,6 +1,8 @@
 # Cross-building Windows binaries from Linux with MinGW-w64
 # (docs/building.md). Linking the C runtime statically means the .exe
-# needs no MinGW DLLs next to it.
+# needs no MinGW DLLs next to it. Release builds use the gnullvm targets
+# in MSYS2 instead, and bundle the DLLs they need
+# (scripts/package-windows.sh).
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"
 rustflags = ["-C", "target-feature=+crt-static"]

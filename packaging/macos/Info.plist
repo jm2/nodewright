@@ -5,8 +5,8 @@
 <dict>
   <key>CFBundleName</key><string>Nodewright</string>
   <key>CFBundleDisplayName</key><string>Nodewright</string>
-  <!-- Placeholder until the project has a domain: see docs/building.md. -->
-  <key>CFBundleIdentifier</key><string>org.nodewright.Nodewright</string>
+  <!-- The app ID that the Linux packages and the Flatpak use too. -->
+  <key>CFBundleIdentifier</key><string>io.github.jm2.Nodewright</string>
   <key>CFBundleExecutable</key><string>nodewright</string>
   <key>CFBundleIconFile</key><string>nodewright</string>
   <key>CFBundlePackageType</key><string>APPL</string>

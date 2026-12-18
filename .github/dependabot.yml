@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Keep the SHA-pinned GitHub Actions and the Cargo dependencies current (as the
+# sibling projects do); the pull requests go through CI like any other change,
+# and wait for review: release.yml runs actions no CI job exercises.
+#
+# `cooldown` holds a version update back until a week after its release, so a
+# bad, yanked or compromised release has time to be found and pulled before it
+# can be merged. Checked daily, so an update is proposed as soon as its cooldown
+# ends rather than up to a week later.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7

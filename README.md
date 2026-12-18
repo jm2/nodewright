@@ -96,10 +96,12 @@ cargo run --release --bin nodewright-server -- --humans 2 --ai 2 --level hard  #
 cargo test -p net --test discovery -- --ignored                   # mDNS check (needs multicast)
 ```
 
-Building needs cmake and a C compiler (for the networking's TLS library),
-and on Linux the sound and gamepad headers. Platform notes, the Windows
-cross-build, the Android app and release archives:
-[docs/building.md](docs/building.md).
+Building needs a C compiler (for the networking's TLS library), and on
+Linux the sound and gamepad headers. Platform notes, Windows builds, the
+Android app and quick archives: [docs/building.md](docs/building.md).
+Release packages and how to verify them: [docs/packaging.md](docs/packaging.md)
+and [SECURITY.md](SECURITY.md), which also says how to report a security
+problem.
 
 - Design: [docs/design.md](docs/design.md)
 - Decisions: [docs/decisions/](docs/decisions/README.md)

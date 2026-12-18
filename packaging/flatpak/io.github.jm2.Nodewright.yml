@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Flatpak manifest for Nodewright. Build (docs/packaging.md):
+#   packaging/flatpak/cargo-sources.py Cargo.lock > packaging/flatpak/cargo-sources.json
+#   scripts/notices.sh dist/THIRD-PARTY-LICENSES.txt
+#   flatpak run org.flatpak.Builder --user --install --force-clean \
+#       _flatpak packaging/flatpak/io.github.jm2.Nodewright.yml
+id: io.github.jm2.Nodewright
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: nodewright
+finish-args:
+  - --share=network      # LAN games: QUIC, and mDNS to find them
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri         # the GPU
+  - --device=input       # gamepads (Flatpak 1.15.6 and later)
+  - --socket=pulseaudio  # sound
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+modules:
+  - name: nodewright
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/nodewright/cargo
+        CARGO_NET_OFFLINE: "true"
+    build-commands:
+      - cargo build --offline --locked --profile dist --bin nodewright --bin nodewright-server
+      - install -Dm755 target/dist/nodewright target/dist/nodewright-server -t /app/bin/
+      - install -Dm644 packaging/linux/io.github.jm2.Nodewright.desktop -t /app/share/applications/
+      - install -Dm644 packaging/linux/io.github.jm2.Nodewright.metainfo.xml -t /app/share/metainfo/
+      - for icon in packaging/linux/icons/hicolor/*/apps/io.github.jm2.Nodewright.png; do install -Dm644 "$icon" "/app/share/${icon#packaging/linux/}"; done
+      - install -Dm644 assets/icon/nodewright.svg /app/share/icons/hicolor/scalable/apps/io.github.jm2.Nodewright.svg
+    # Installed to /app/share/licenses/io.github.jm2.Nodewright/nodewright/.
+    license-files:
+      - LICENSE
+      - THIRD-PARTY-LICENSES.txt
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - _flatpak
+          - .flatpak-builder
+          - flatpak_app       # the flatpak-builder action's build
+          - repo              # and its repository
+          - .git
+      - type: file
+        path: ../../dist/THIRD-PARTY-LICENSES.txt
+      - cargo-sources.json
