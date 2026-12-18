@@ -312,7 +312,7 @@ impl Session {
     }
 
     /// This session uses LAN discovery: it's looking for a game
-    /// (`--discover`) or hosting one others can find.
+    /// (`--find`) or hosting one others can find.
     pub fn on_lan(&self) -> bool {
         self.browser.is_some() || self.hosting.is_some()
     }
@@ -547,6 +547,13 @@ impl Session {
             LinkEvent::Connected { fingerprint } => self.fingerprint = fingerprint,
             LinkEvent::Msg(m) => match m {
                 ServerMsg::Welcome(w) => {
+                    // A host's numbers size the client's copy of the board:
+                    // a welcome for one too large to hold ends the session.
+                    if let Err(e) = w.check() {
+                        self.link = None;
+                        self.status = Status::Closed(e);
+                        return;
+                    }
                     self.mirror = Some(Mirror::new(w.w, w.h));
                     let rules = sim::Ruleset {
                         win: w.win.to_sim(),

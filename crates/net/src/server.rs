@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,21 +33,52 @@ pub enum Downlink {
     Drones(DroneFrame),
 }
 
+/// Reliable messages that may wait for a remote client: many seconds of
+/// snapshots. A client that falls further behind (or stops reading) is
+/// disconnected, rather than the host holding ever more for it.
+const OUTBOX_MSGS: usize = 1024;
+/// Drone frames waiting to go out as datagrams; when it's full, frames are
+/// dropped, as a newer one supersedes them anyway.
+const OUTBOX_DRONES: usize = 64;
+
 pub(crate) enum Outbox {
     Local(mpsc::Sender<Downlink>),
-    Remote(tokio::sync::mpsc::UnboundedSender<Downlink>),
+    Remote(RemoteOutbox),
+}
+
+pub(crate) struct RemoteOutbox {
+    msgs: tokio::sync::mpsc::Sender<ServerMsg>,
+    drones: tokio::sync::mpsc::Sender<DroneFrame>,
+    /// Tells the connection to close: its client fell too far behind.
+    kick: Arc<tokio::sync::Notify>,
 }
 
 impl Outbox {
     fn send(&self, d: Downlink) {
+        use tokio::sync::mpsc::error::TrySendError;
         // A closed outbox just means the client has gone; the loop hears
         // about that separately.
-        let _ = match self {
-            Outbox::Local(tx) => tx.send(d).map_err(|_| ()),
-            Outbox::Remote(tx) => tx.send(d).map_err(|_| ()),
-        };
+        match self {
+            Outbox::Local(tx) => {
+                let _ = tx.send(d);
+            }
+            Outbox::Remote(r) => match d {
+                Downlink::Msg(m) => {
+                    if let Err(TrySendError::Full(_)) = r.msgs.try_send(m) {
+                        r.kick.notify_one();
+                    }
+                }
+                Downlink::Drones(f) => {
+                    let _ = r.drones.try_send(f);
+                }
+            },
+        }
     }
 }
+
+/// Commands one player may give in a tick (60 a second); more are dropped.
+/// People give a few a second.
+const MAX_COMMANDS_PER_TICK: usize = 16;
 
 /// The reason a command is refused while the match is paused.
 pub const PAUSED: &str = "Paused";
@@ -156,6 +187,14 @@ pub struct ServerHandle {
 pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
     if cfg.seats.is_empty() {
         return Err("a game needs at least one seat".into());
+    }
+    // Clients refuse a larger board (proto::Welcome::check).
+    let sizes = 1..=proto::MAX_BOARD;
+    if !sizes.contains(&cfg.w) || !sizes.contains(&cfg.h) {
+        return Err(format!(
+            "the board can be at most {0}×{0}",
+            proto::MAX_BOARD
+        ));
     }
     let (in_tx, in_rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -507,7 +546,9 @@ impl Game {
                                     reason: PAUSED.into(),
                                 }));
                             }
-                        } else {
+                        } else if self.pending.iter().filter(|(p, _)| *p == who).count()
+                            < MAX_COMMANDS_PER_TICK
+                        {
                             self.pending.push((who, cmd));
                         }
                     }
@@ -555,7 +596,8 @@ impl Game {
             Some(t) => {
                 let Some(i) = self.seats.iter().position(|s| held(s) && s.token == t) else {
                     out.send(Downlink::Msg(ServerMsg::Refused {
-                        reason: "That game has ended.".into(),
+                        reason: "That game has ended, or your seat in it was taken back by name."
+                            .into(),
                     }));
                     return;
                 };
@@ -588,7 +630,10 @@ impl Game {
         }
         self.stand_ins.retain(|a| usize::from(a.me) != i);
         let s = &mut self.seats[i];
-        if !s.taken {
+        // A token is proof of the seat: it's new for each player who takes
+        // one, and a seat taken back by name rather than by token gets a new
+        // one too, so a name alone never yields a token that still works.
+        if !s.taken || resume.is_none() {
             s.token = new_token();
         }
         s.taken = true;
@@ -606,7 +651,7 @@ impl Game {
             w: self.world.w,
             h: self.world.h,
             tick_hz: r.tick_hz,
-            snapshot_hz: self.cfg.snapshot_hz,
+            snapshot_hz: self.cfg.snapshot_hz.clamp(1, r.tick_hz),
             win: proto::WinView::from_sim(r.win),
             token,
         })));
@@ -733,6 +778,27 @@ impl Game {
 
 // ---------- QUIC ----------
 
+/// Connections served at once: every seat, and room for players joining,
+/// being refused or reconnecting. More are refused before the handshake.
+const MAX_CONNECTIONS: usize = 64;
+/// Of those, connections that haven't said hello yet.
+const MAX_UNGREETED: usize = 16;
+/// How long a connection has, once its handshake is done, to open the
+/// control stream and say hello.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Messages a client may send in a second; a hello and a few commands is
+/// usual. More than this closes the connection.
+const MAX_MSGS_PER_SEC: u32 = 1000;
+
+/// Counts a connection as live until it's dropped.
+struct Live(Arc<AtomicUsize>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn run_network(
     bind: SocketAddr,
     qcfg: quinn::ServerConfig,
@@ -761,17 +827,30 @@ fn run_network(
             }
         };
         let _ = ready.send(endpoint.local_addr().map_err(|e| e.to_string()));
+        let live = Arc::new(AtomicUsize::new(0));
+        let greeting = Arc::new(tokio::sync::Semaphore::new(MAX_UNGREETED));
         let mut stop = stop;
         loop {
             tokio::select! {
                 _ = &mut stop => break,
                 inc = endpoint.accept() => {
                     let Some(inc) = inc else { break };
+                    if live.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+                        inc.refuse();
+                        continue;
+                    }
+                    let Ok(permit) = greeting.clone().try_acquire_owned() else {
+                        inc.refuse();
+                        continue;
+                    };
+                    live.fetch_add(1, Ordering::Relaxed);
+                    let counted = Live(live.clone());
                     let id = ids.fetch_add(1, Ordering::Relaxed);
                     let tx = inbound.clone();
                     tokio::spawn(async move {
-                        let _ = serve(inc, id, tx.clone()).await;
+                        let _ = serve(inc, id, tx.clone(), permit).await;
                         let _ = tx.send(Inbound::Gone { conn: id });
+                        drop(counted);
                     });
                 }
             }
@@ -781,20 +860,24 @@ fn run_network(
     });
 }
 
+/// One remote client, from its handshake (bounded by the idle timeout) to
+/// the end. `greeting` is its place among the connections yet to say hello.
 async fn serve(
     inc: quinn::Incoming,
     id: u64,
     inbound: mpsc::Sender<Inbound>,
+    greeting: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<(), String> {
     let conn = inc.await.map_err(|e| e.to_string())?;
-    let (mut ctl_send, mut ctl_recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
-    let mut de = proto::Deframer::default();
-    let hello = tokio::time::timeout(
-        Duration::from_secs(5),
-        crate::link::read_msg::<ClientMsg>(&mut ctl_recv, &mut de),
-    )
+    let mut de = proto::Deframer::with_limit(proto::MAX_CLIENT_FRAME);
+    let (mut ctl_send, mut ctl_recv, hello) = tokio::time::timeout(HELLO_TIMEOUT, async {
+        let (send, mut recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
+        let hello = crate::link::read_msg::<ClientMsg>(&mut recv, &mut de).await?;
+        Ok::<_, String>((send, recv, hello))
+    })
     .await
     .map_err(|_| "no hello".to_string())??;
+    drop(greeting);
     let ClientMsg::Hello {
         major,
         name,
@@ -804,14 +887,20 @@ async fn serve(
     else {
         return Err("expected hello".into());
     };
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (msgs_tx, mut msgs) = tokio::sync::mpsc::channel(OUTBOX_MSGS);
+    let (drones_tx, mut drones) = tokio::sync::mpsc::channel(OUTBOX_DRONES);
+    let kick = Arc::new(tokio::sync::Notify::new());
     inbound
         .send(Inbound::Join {
             conn: id,
             major,
             name,
             resume,
-            out: Outbox::Remote(tx),
+            out: Outbox::Remote(RemoteOutbox {
+                msgs: msgs_tx,
+                drones: drones_tx,
+                kick: kick.clone(),
+            }),
         })
         .map_err(|_| "server gone".to_string())?;
 
@@ -820,42 +909,59 @@ async fn serve(
     let writer = {
         let conn = conn.clone();
         async move {
-            match rx.recv().await {
-                Some(Downlink::Msg(m @ ServerMsg::Welcome(_))) => {
+            match msgs.recv().await {
+                Some(m @ ServerMsg::Welcome(_)) => {
                     ctl_send
                         .write_all(&proto::frame(&m))
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-                Some(Downlink::Msg(m)) => {
+                Some(m) => {
                     ctl_send
                         .write_all(&proto::frame(&m))
                         .await
                         .map_err(|e| e.to_string())?;
                     let _ = ctl_send.finish();
-                    let _ = ctl_send.stopped().await;
+                    // Long enough for the refusal to arrive; a client that
+                    // never acknowledges it doesn't keep the connection.
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ctl_send.stopped()).await;
                     return Err("refused".to_string());
                 }
-                _ => return Err("server gone".to_string()),
+                None => return Err("server gone".to_string()),
             }
             let mut world = conn.open_uni().await.map_err(|e| e.to_string())?;
-            while let Some(d) = rx.recv().await {
-                match d {
-                    Downlink::Msg(m) => world
-                        .write_all(&proto::frame(&m))
-                        .await
-                        .map_err(|e| e.to_string())?,
-                    Downlink::Drones(f) => {
-                        let _ = conn.send_datagram(proto::encode(&f).into());
-                    }
+            loop {
+                tokio::select! {
+                    biased;
+                    m = msgs.recv() => match m {
+                        Some(m) => world
+                            .write_all(&proto::frame(&m))
+                            .await
+                            .map_err(|e| e.to_string())?,
+                        None => break,
+                    },
+                    f = drones.recv() => match f {
+                        Some(f) => {
+                            let _ = conn.send_datagram(proto::encode(&f).into());
+                        }
+                        None => break,
+                    },
                 }
             }
             Ok::<(), String>(())
         }
     };
     let reader = async move {
+        let (mut since, mut count) = (std::time::Instant::now(), 0u32);
         loop {
             let msg = crate::link::read_msg::<ClientMsg>(&mut ctl_recv, &mut de).await?;
+            if since.elapsed() >= Duration::from_secs(1) {
+                (since, count) = (std::time::Instant::now(), 0);
+            }
+            count += 1;
+            if count > MAX_MSGS_PER_SEC {
+                return Err("too many messages".into());
+            }
             if inbound.send(Inbound::Msg { conn: id, msg }).is_err() {
                 return Err::<(), String>("server gone".into());
             }
@@ -864,5 +970,6 @@ async fn serve(
     tokio::select! {
         r = writer => r,
         r = reader => r,
+        _ = kick.notified() => Err("too far behind".into()),
     }
 }

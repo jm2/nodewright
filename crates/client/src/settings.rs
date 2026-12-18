@@ -118,13 +118,10 @@ pub const NAME_MAX: usize = 20;
 
 impl Default for Settings {
     fn default() -> Self {
-        let name = ["USER", "USERNAME"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Player".into());
         Settings {
-            name: name.chars().take(NAME_MAX).collect(),
+            // Not the account's user name: the name is shown to everyone in
+            // a game, and a host's is advertised on the LAN ("Player's game").
+            name: "Player".into(),
             shadows: true,
             bloom: true,
             vsync: true,

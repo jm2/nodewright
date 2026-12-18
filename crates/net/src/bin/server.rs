@@ -18,6 +18,11 @@ use std::time::Duration;
 
 use net::{SeatKind, ServerConfig};
 
+const USAGE: &str =
+    "usage: nodewright-server [--port P] [--humans N] [--ai N] [--level easy|normal|hard]
+                         [--size S] [--seed X] [--snapshot-hz HZ] [--name NAME]
+                         [--no-advertise] [--start-delay MS] [--grace SECS] [--no-stand-in]";
+
 fn main() {
     let mut cfg = ServerConfig {
         advertise: true,
@@ -60,7 +65,14 @@ fn main() {
                 cfg.stand_in = false;
                 used = 1;
             }
-            a => panic!("unknown argument {a}"),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return;
+            }
+            a => {
+                eprintln!("unknown option {a}\n{USAGE}");
+                std::process::exit(2);
+            }
         }
         i += used;
     }

@@ -174,7 +174,9 @@ fn two_clients_play_over_quic_on_loopback() {
     );
     assert_eq!(b.rejected, vec!["NotAdjacent".to_string()]);
 
-    // Seat 0 drops and rejoins under the same name: it gets its seat back.
+    // Seat 0 drops and rejoins under the same name: it gets its seat back,
+    // with a new token, so a name never yields a token that still works.
+    let old_token = a.token;
     drop(a);
     std::thread::sleep(Duration::from_millis(300));
     let mut again = Client::remote(addr, Some(fp), if ya == 0 { "Ada" } else { "Bo" });
@@ -183,6 +185,7 @@ fn two_clients_play_over_quic_on_loopback() {
         .as_ref()
         .is_some_and(|m| m.tick > 0)));
     assert_eq!(again.you, Some(0));
+    assert!(again.token.is_some() && again.token != old_token);
     assert!(
         powered(&again),
         "the keyframe brings the rejoiner up to date"
@@ -344,6 +347,9 @@ fn a_token_takes_its_seat_over_from_a_stale_connection_and_strangers_are_refused
     // A token this game never gave out gets no seat, even a free one.
     let mut stranger = Client::new(Box::new(net::reconnect(addr, fp, "Eve", [7; 16])));
     assert!(wait(&mut [&mut stranger], 10, |c| c[0].closed.is_some()));
-    assert_eq!(stranger.closed.as_deref(), Some("That game has ended."));
+    assert_eq!(
+        stranger.closed.as_deref(),
+        Some("That game has ended, or your seat in it was taken back by name.")
+    );
     assert!(stranger.you.is_none());
 }

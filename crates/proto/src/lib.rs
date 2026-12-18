@@ -376,16 +376,59 @@ pub fn frame<T: Serialize>(msg: &T) -> Vec<u8> {
     out
 }
 
-/// Largest stream frame we accept (a keyframe of a 256×256 board is far smaller).
+/// Largest stream frame we accept (a keyframe of a [`MAX_BOARD`]-square board
+/// is far smaller).
 pub const MAX_FRAME: usize = 8 << 20;
 
+/// Largest frame a server accepts from a client: a hello or a command is
+/// tens of bytes, so a client can't make the host hold megabytes for it.
+pub const MAX_CLIENT_FRAME: usize = 4 << 10;
+
+/// The widest and tallest board a match may have. A client refuses a
+/// [`Welcome`] for a larger one rather than allocate whatever a host asks.
+pub const MAX_BOARD: u16 = 256;
+
+/// The most drones a client tracks; a real match has far fewer.
+pub const MAX_DRONES: usize = 1 << 16;
+
+impl Welcome {
+    /// Whether this welcome describes a match a client can mirror: a board
+    /// of 1 to [`MAX_BOARD`] cells each way, and a tick rate.
+    pub fn check(&self) -> Result<(), String> {
+        if !(1..=MAX_BOARD).contains(&self.w) || !(1..=MAX_BOARD).contains(&self.h) {
+            return Err(format!(
+                "the host's board ({}×{}) is too large",
+                self.w, self.h
+            ));
+        }
+        if self.tick_hz == 0 || self.snapshot_hz == 0 {
+            return Err("the host sent no tick rate".into());
+        }
+        Ok(())
+    }
+}
+
 /// Splits a byte stream back into frames.
-#[derive(Default)]
 pub struct Deframer {
     buf: Vec<u8>,
+    limit: usize,
+}
+
+impl Default for Deframer {
+    fn default() -> Self {
+        Deframer::with_limit(MAX_FRAME)
+    }
 }
 
 impl Deframer {
+    /// A deframer that refuses frames over `limit` bytes.
+    pub fn with_limit(limit: usize) -> Deframer {
+        Deframer {
+            buf: Vec::new(),
+            limit: limit.min(MAX_FRAME),
+        }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
@@ -395,7 +438,7 @@ impl Deframer {
             return Ok(None);
         }
         let len = u32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
-        if len > MAX_FRAME {
+        if len > self.limit {
             return Err(DecodeError(format!("frame of {len} bytes is too large")));
         }
         if self.buf.len() < 4 + len {
@@ -737,14 +780,12 @@ impl Mirror {
                 *slot = n;
             }
         }
+        // Runs past the end of the board (from a bad host) stop there.
         let mut k = 0usize;
         for &(run, owner) in &s.cells {
-            for _ in 0..run {
-                if let Some(c) = self.cells.get_mut(k) {
-                    *c = owner;
-                }
-                k += 1;
-            }
+            let end = k.saturating_add(run as usize).min(self.cells.len());
+            self.cells[k..end].fill(owner);
+            k = end;
         }
         self.shards.iter_mut().for_each(|b| *b = false);
         for &i in &s.shards {
@@ -792,6 +833,7 @@ impl Mirror {
         }
         for d in &f.drones {
             let sample = (f.tick, d.x, d.y);
+            let room = self.drones.len() < MAX_DRONES;
             match self.drones.get_mut(&d.id) {
                 Some(t) => {
                     if t.latest().0 < f.tick {
@@ -799,14 +841,18 @@ impl Mirror {
                     }
                     t.hp = d.hp;
                 }
-                None => {
+                None if room => {
                     self.drones
                         .insert(d.id, DroneTrack::new(d.owner, d.kind, d.hp, sample));
                 }
+                None => {}
             }
         }
         self.drone_tick = f.tick;
         self.pending.retain(|p| p.tick == f.tick);
+        if self.pending.len() >= usize::from(f.parts) {
+            self.pending.clear(); // more parts than the frame has: start again
+        }
         let parts = f.parts;
         self.pending.push(f);
         let have = self.pending.len();
@@ -824,20 +870,31 @@ impl Mirror {
     /// A `sim::World` holding this mirror's nodes, claims, energy and drones
     /// (each at its cell centre), for local previews ("would placing here
     /// close a loop?") and client-side bots.
+    ///
+    /// None if the host's players don't make a world: none, ids that aren't
+    /// 0 to n-1 in order, or a core off the board.
     pub fn preview_world(&self, rules: sim::Ruleset) -> Option<World> {
+        let n = self.players.len();
+        let fits = self
+            .players
+            .iter()
+            .enumerate()
+            .all(|(i, p)| usize::from(p.id) == i && p.core.0 < self.w && p.core.1 < self.h);
+        if n == 0 || !fits {
+            return None;
+        }
+        // Owners the world has no player for count as nobody's.
+        let known = |o: PlayerId| usize::from(o) < n;
         let cores: Vec<Cell> = self
             .players
             .iter()
             .map(|p| cell(p.core.0, p.core.1))
             .collect();
-        if cores.is_empty() {
-            return None;
-        }
         let mut w = World::new(rules, self.w, self.h, 0, &cores);
         w.clear_board();
         for y in 0..=self.h {
             for x in 0..=self.w {
-                if let Some(n) = self.node(x, y) {
+                if let Some(n) = self.node(x, y).filter(|n| known(n.owner)) {
                     let st = match n.state {
                         1 => NodeState::Powered,
                         2 => NodeState::Dark,
@@ -849,12 +906,12 @@ impl Mirror {
         }
         for y in 0..self.h {
             for x in 0..self.w {
-                w.force_owner(cell(x, y), self.owner(x, y));
+                w.force_owner(cell(x, y), self.owner(x, y).filter(|&o| known(o)));
             }
         }
-        for p in &self.players {
-            w.players[usize::from(p.id)].energy = p.energy;
-            w.players[usize::from(p.id)].alive = p.alive;
+        for (wp, p) in w.players.iter_mut().zip(&self.players) {
+            wp.energy = p.energy;
+            wp.alive = p.alive;
         }
         let cell_of = |v: u32, n: u16| {
             u16::try_from(v / sim::geom::UNIT.unsigned_abs())
@@ -862,7 +919,9 @@ impl Mirror {
                 .min(n.saturating_sub(1))
         };
         for t in self.drones.values() {
-            if let Some(kind) = kind_from(t.kind) {
+            if let Some(kind) = kind_from(t.kind)
+                && known(t.owner)
+            {
                 let (_, x, y) = t.latest();
                 let c = cell(cell_of(x, self.w), cell_of(y, self.h));
                 w.force_drone(t.owner, kind, c);
