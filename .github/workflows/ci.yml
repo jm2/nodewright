@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Checks every push and pull request: formatting, lints, tests and
-# dependency licences on Linux; a Windows cross-build check; and the Android
-# app for phones, kept as a download (docs/building.md).
+# Checks every push and pull request: formatting, lints, tests and dependency
+# licences on Linux; a Windows cross-build check; and the Android app for
+# phones, kept as a download (docs/building.md). The release packages are
+# release.yml's job (docs/packaging.md).
+#
+# Every action is pinned to a full commit SHA (Dependabot keeps the pins and
+# their version comments current), and no checkout keeps the job's token.
 name: CI
 
 on:
@@ -24,76 +28,126 @@ env:
 jobs:
   test:
     name: Format, lints and tests (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install system headers
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - name: Cache Cargo registry and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: test-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-cargo-
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The packaging scripts: shellcheck is on the runner image.
+      - run: shellcheck -S warning scripts/*.sh
 
   licences:
     name: Dependency licences and sources
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          command: check licenses bans sources
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      # The version advisories.yml installs.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.0
+      - run: cargo deny --locked check licenses bans sources
 
   advisories:
     name: Security advisories
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # A new advisory against a dependency shouldn't block unrelated work;
-    # it shows up here as a failed (but allowed) job.
+    # it shows up here as a failed (but allowed) job, and advisories.yml
+    # checks main and the latest release daily.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          command: check advisories
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.0
+      - run: cargo deny --locked check advisories
 
   windows:
     name: Windows cross-build check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install MinGW-w64
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@v2
+      - name: Cache Cargo registry and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-gnu-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-gnu-cargo-
       - run: cargo check --locked --target x86_64-pc-windows-gnu --bin nodewright --bin nodewright-server
 
   android:
     name: Android app (arm64 and x86_64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          targets: aarch64-linux-android, x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          tool: cargo-about
+          toolchain: stable
+          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Cache Cargo registry and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: android-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: android-cargo-
+      # The version release.yml installs.
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about --version 0.9.3 --features cli
       # The runner image has the Android SDK, NDKs and a JDK; the newest NDK
       # links for 16 KB pages. One APK for phones and emulators, signed with
       # a throwaway debug key: fine for trying on a phone.
       - run: |
           export ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           scripts/build-android.sh --profile release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nodewright-android
           path: dist/*.apk
