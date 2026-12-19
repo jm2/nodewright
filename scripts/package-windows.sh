@@ -54,7 +54,10 @@ declare -A seen=()
 while [ ${#queue[@]} -gt 0 ]; do
     file=${queue[0]}
     queue=("${queue[@]:1}")
+    imports=$(llvm-readobj --coff-imports "$file" | tr -d '\r' | sed -n 's/^ *Name: *\([^ ]*\.[dD][lL][lL]\) *$/\1/p')
+    echo "${file##*/} imports:" $imports
     while read -r dll; do
+        [ -n "$dll" ] || continue
         key=${dll,,}
         [ -z "${seen[$key]:-}" ] || continue
         seen[$key]=1
@@ -63,7 +66,7 @@ while [ ${#queue[@]} -gt 0 ]; do
             queue+=("$stage/$dll")
             echo "bundled $dll"
         fi
-    done < <(llvm-readobj --coff-imports "$file" | tr -d '\r' | sed -n 's/^ *Name: *\([^ ]*\.[dD][lL][lL]\) *$/\1/p')
+    done <<<"$imports"
 done
 
 scripts/notices.sh "$stage/THIRD-PARTY-LICENSES.txt"
