@@ -11,7 +11,7 @@ the repository that also runs outside the workflow:
 | Arch Linux x86_64 | `nodewright-x86_64.pkg.tar.zst` | `scripts/package-arch.sh` (`packaging/arch/PKGBUILD`) | Built offline from the source and vendored-crate tarballs of `scripts/dist.sh` |
 | macOS 11+, Apple silicon | `nodewright-macos-aarch64.dmg` | `scripts/bundle-macos.sh --arch aarch64 --dmg` | Signed ad hoc only ([below](#what-isnt-signed)) |
 | Windows 10/11 x64, arm64 | `nodewright-windows-x86_64.zip`, `nodewright-windows-aarch64.zip` and their `-setup.exe` | `scripts/package-windows.sh --installer`, in MSYS2's CLANG64 or CLANGARM64 shell; `packaging/windows/nodewright.iss` (Inno Setup 6) | Unsigned. The installer installs for the current user unless they choose all users |
-| Android 8+ (API 26), arm64 and x86_64 | `nodewright-android.apk` | `scripts/build-android.sh --unsigned`, then the workflow signs it | One package for phones and emulators, signed with the project's key ([below](#android-signing)); not on Google Play |
+| Android 8+ (API 26), arm64 and x86_64 | `nodewright-android.apk` | `scripts/build-android.sh --unsigned`, then the workflow signs it | One package for phones and emulators, signed with the project's key ([below](#android-signing)), except 0.1.0's; not on Google Play |
 
 Every package carries README.md, LICENSE and THIRD-PARTY-LICENSES.txt (the
 licence of every crate built in, and the interface font's OFL). The
@@ -68,6 +68,8 @@ an earlier run left can reach a release.
 3. Run the workflow on the tag:
    `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`. (Run from a
    branch with a tag, it stops: the provenance would name the branch.)
+   Until the project's Android key is set up, add `-f android_key=throwaway`
+   ([below](#android-signing)).
 4. Check the draft release (assets, notes), then publish it.
 
 A prerelease (`v0.2.0-rc.1`) works the same way; the version in every file
@@ -103,6 +105,13 @@ out and runs nothing of the project's, signs it with this key, and stops
 the release unless the certificate is the one `ANDROID_CERTIFICATE_SHA256`
 names. Without the secrets and the variable a release stops there. A dry
 run never asks for the environment, so never gets the key.
+
+**Releasing without the key.** Run with `-f android_key=throwaway`, the
+release signs the APK with a one-off key, as a dry run does, and the run
+shows a warning. Nothing can update an install of that package, not even a
+release signed the same way, so players must uninstall it, losing their
+settings, before installing the next one; say so in the release notes. 0.1.0
+was released this way, before the project's key existed.
 
 To sign a local build with the same key, `scripts/build-android.sh` reads
 `NODEWRIGHT_KEYSTORE` (the file), `NODEWRIGHT_KEYSTORE_PASS` and, if they

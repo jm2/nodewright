@@ -8,7 +8,14 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
-Nothing is released yet. The first release will have:
+## [0.1.0] - 2026-12-19
+
+The first release.
+
+The Android package is signed with a one-off key, as the project's own
+signing key doesn't exist yet. Later releases will be signed with the
+project's key, and Android won't install one over this one: uninstall
+0.1.0 first, which deletes its settings.
 
 ### Added
 
@@ -21,4 +28,8 @@ Nothing is released yet. The first release will have:
 - Mouse, keyboard, gamepad and touch controls; Alt+Enter switches
   fullscreen.
 - Packages for Linux (.deb, .rpm, Arch, Flatpak), Windows (zip and
-  installer, x86_64 and Arm), macOS (Apple silicon) and Android.
+  installer, x86_64 and Arm), macOS (Apple silicon) and Android, with
+  SHA-256 checksums and build provenance for each (SECURITY.md).
+
+[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jm2/nodewright/releases/tag/v0.1.0
