@@ -74,8 +74,11 @@ assets = [
   { source = "../../packaging/linux/icons/hicolor/512x512/apps/io.github.jm2.Nodewright.png", dest = "/usr/share/icons/hicolor/512x512/apps/io.github.jm2.Nodewright.png", mode = "0644" },
   { source = "../../assets/icon/nodewright.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.jm2.Nodewright.svg", mode = "0644" },
   { source = "../../README.md", dest = "/usr/share/doc/nodewright/README.md", mode = "0644", doc = true },
-  { source = "../../LICENSE", dest = "/usr/share/licenses/nodewright/LICENSE", mode = "0644", doc = true },
-  { source = "../../dist/THIRD-PARTY-LICENSES.txt", dest = "/usr/share/licenses/nodewright/THIRD-PARTY-LICENSES.txt", mode = "0644", doc = true },
+  # Not doc files: dnf skips those where tsflags=nodocs, as in Fedora's
+  # container images, and a licence must always install. (cargo-generate-rpm
+  # has no %license flag.)
+  { source = "../../LICENSE", dest = "/usr/share/licenses/nodewright/LICENSE", mode = "0644" },
+  { source = "../../dist/THIRD-PARTY-LICENSES.txt", dest = "/usr/share/licenses/nodewright/THIRD-PARTY-LICENSES.txt", mode = "0644" },
 ]
 
 # As for the .deb: what's loaded at run time rather than linked.
