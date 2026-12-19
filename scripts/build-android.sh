@@ -6,8 +6,9 @@
 # Usage: scripts/build-android.sh [--abi arm64-v8a|x86_64]... [--profile dist|release] [--bundle|--unsigned]
 #   Default: both ABIs (phones, and x86_64 emulators), the dist profile.
 # Needs the Android SDK (build-tools, a platform) and NDK, and cargo-about
-# for the licence notices; --bundle needs bundletool too ($BUNDLETOOL, the
-# path to its jar, or a bundletool command). See docs/building.md.
+# for the licence notices unless NODEWRIGHT_NOTICES names them (notices.sh);
+# --bundle needs bundletool too ($BUNDLETOOL, the path to its jar, or a
+# bundletool command). See docs/building.md.
 # Signs with a throwaway debug key unless NODEWRIGHT_KEYSTORE names a
 # keystore; then NODEWRIGHT_KEYSTORE_PASS holds its password, and
 # NODEWRIGHT_KEY_ALIAS and NODEWRIGHT_KEY_PASS the key's alias and password
@@ -108,10 +109,12 @@ mkdir -p "$work/apk/assets"
 cp LICENSE "$work/apk/assets/"
 # The licence of every crate in the app, as the desktop archives carry
 # (scripts/package.sh). A release must have it; a quick test build may skip it.
-if command -v cargo-about >/dev/null; then
+# notices.sh copies the file NODEWRIGHT_NOTICES names (release.yml) or runs
+# cargo-about.
+if [ -n "${NODEWRIGHT_NOTICES:-}" ] || command -v cargo-about >/dev/null; then
     scripts/notices.sh "$work/apk/assets/THIRD-PARTY-LICENSES.txt"
 elif [ "$profile" = dist ]; then
-    echo "needs cargo-about for the licence notices: cargo install cargo-about" >&2
+    echo "needs cargo-about for the licence notices: cargo install --locked cargo-about --features cli" >&2
     exit 1
 else
     echo "warning: no cargo-about, so this build has no third-party licence notices" >&2
