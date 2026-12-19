@@ -12,6 +12,9 @@
 #   the draft is published by hand.
 # - with no tag: package the selected branch as a dry run. Nothing is attested or
 #   published, and the Android package is signed with a throwaway key.
+# A release's Android package is signed with the project's key unless android_key is
+# throwaway (-f android_key=throwaway): a one-off key, for a release made before the
+# project's key exists. No later release can update a copy installed from it.
 #
 # Each package is built by a script in the repository (docs/packaging.md), which
 # runs the same way outside this workflow. Every action is pinned to a full commit
@@ -27,6 +30,12 @@ on:
         required: false
         default: ""
         type: string
+      android_key:
+        description: "A release's Android signing key: project (the android-release environment's) or throwaway (a one-off key: no later release can update an install of it). A dry run always uses a throwaway key."
+        required: false
+        default: project
+        type: choice
+        options: [project, throwaway]
 
 permissions:
   contents: read
@@ -55,17 +64,23 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.source.outputs.version }}
       release_name: ${{ steps.source.outputs.release_name }}
+      android_key: ${{ steps.release.outputs.android_key }}
     steps:
       - name: Validate requested tag
         id: release
         env:
           TAG: ${{ inputs.tag }}
+          ANDROID_KEY: ${{ inputs.android_key }}
         run: |
           if [[ -z "$TAG" ]]; then
             echo "dry run: packaging $GITHUB_REF_NAME, nothing will be published"
-            echo "tag=" >> "$GITHUB_OUTPUT"
+            { echo "tag="; echo "android_key=throwaway"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          case $ANDROID_KEY in
+          project | throwaway) echo "android_key=$ANDROID_KEY" >> "$GITHUB_OUTPUT" ;;
+          *) echo "android_key must be project or throwaway; got '$ANDROID_KEY'" >&2; exit 1 ;;
+          esac
           SEMVER='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
           [[ "$TAG" =~ $SEMVER ]] || { echo "tag must be vX.Y.Z[-pre]; got '$TAG'" >&2; exit 1; }
           # The run must be the tag's own: the provenance records GITHUB_REF and
@@ -317,14 +332,14 @@ jobs:
   # Android installs an update only if it has the installed package's key, so every
   # release must be signed with the same one (docs/packaging.md). This job checks out
   # nothing, so no project or build code runs beside the key. The key is in the
-  # android-release environment, which only v* tags can use; a dry run has no tag, so
-  # it doesn't ask for the environment, doesn't get the key, and signs with a
-  # throwaway one instead.
+  # android-release environment, which only v* tags can use; a dry run, or a release
+  # run with android_key=throwaway, doesn't ask for the environment, doesn't get the
+  # key, and signs with a throwaway one instead.
   android-sign:
     name: Sign the Android package
     needs: [prepare, android]
     runs-on: ubuntu-24.04
-    environment: ${{ needs.prepare.outputs.tag != '' && 'android-release' || '' }}
+    environment: ${{ needs.prepare.outputs.android_key == 'project' && 'android-release' || '' }}
     steps:
       # By exact name, so another job's upload can't stand in for the package.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -333,23 +348,28 @@ jobs:
           path: unsigned
       - name: Sign
         env:
-          KEYSTORE: ${{ needs.prepare.outputs.tag != '' && secrets.ANDROID_KEYSTORE || '' }}
-          KEYSTORE_PASSWORD: ${{ needs.prepare.outputs.tag != '' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          KEYSTORE: ${{ needs.prepare.outputs.android_key == 'project' && secrets.ANDROID_KEYSTORE || '' }}
+          KEYSTORE_PASSWORD: ${{ needs.prepare.outputs.android_key == 'project' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
           CERTIFICATE: ${{ vars.ANDROID_CERTIFICATE_SHA256 }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          ANDROID_KEY: ${{ needs.prepare.outputs.android_key }}
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/android.p12"
           trap 'rm -f "$key"' EXIT
-          if [[ -z "$TAG" ]]; then
-            echo "::notice::a dry run: signed with a throwaway key"
+          if [[ "$ANDROID_KEY" != project ]]; then
+            if [[ -n "$TAG" ]]; then
+              echo "::warning::$TAG's Android package is signed with a one-off key: no later release can update an install of it"
+            else
+              echo "::notice::a dry run: signed with a throwaway key"
+            fi
             KEYSTORE_PASSWORD=$(openssl rand -hex 24)
             export KEYSTORE_PASSWORD
             keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass:env KEYSTORE_PASSWORD \
-              -alias throwaway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Nodewright dry run" 2>/dev/null
+              -alias throwaway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Nodewright one-off key" 2>/dev/null
           else
             if [[ -z "$KEYSTORE" || -z "$KEYSTORE_PASSWORD" || -z "$CERTIFICATE" ]]; then
-              echo "the Android signing key isn't set up (docs/packaging.md, \"Android signing\")" >&2
+              echo "the Android signing key isn't set up (docs/packaging.md, \"Android signing\"); or run with -f android_key=throwaway" >&2
               exit 1
             fi
             (umask 077 && base64 -d <<< "$KEYSTORE" > "$key")
@@ -360,7 +380,7 @@ jobs:
             --out nodewright-android.apk unsigned/nodewright-android-unsigned.apk
           certs=$("$apksigner" verify --print-certs nodewright-android.apk)
           { echo "### nodewright-android.apk"; echo '```'; echo "$certs"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [[ -n "$TAG" ]]; then
+          if [[ "$ANDROID_KEY" == project ]]; then
             # A different key would make the release one no installed copy can update to.
             pin=${CERTIFICATE//:/}
             [[ $(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs") == "${pin,,}" ]] || {
