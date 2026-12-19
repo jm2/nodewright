@@ -17,7 +17,12 @@ done
     { echo "missing: the third-party licence notices" >&2; exit 1; }
 desktop-file-validate /usr/share/applications/$id.desktop
 appstreamcli validate --no-net --explain /usr/share/metainfo/$id.metainfo.xml
-# --help prints the usage, which needs the program to load and run.
-nodewright --help 2>&1 | grep -q '^usage: nodewright' || { echo "nodewright doesn't start" >&2; exit 1; }
-nodewright-server --help 2>&1 | grep -q '^usage: nodewright-server' || { echo "nodewright-server doesn't start" >&2; exit 1; }
+# --help prints the usage and exits 0, which needs the program to load and run.
+for prog in nodewright nodewright-server; do
+    if ! usage=$("$prog" --help 2>&1) || [[ $usage != "usage: $prog "* ]]; then
+        printf '%s\n' "$usage" >&2
+        echo "$prog doesn't start" >&2
+        exit 1
+    fi
+done
 echo "the installed package checks out"

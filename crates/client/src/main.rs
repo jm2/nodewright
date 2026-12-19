@@ -36,8 +36,12 @@ fn main() -> ExitCode {
             client::run(launch);
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("{e}");
+        Err(client::ArgError::Help) => {
+            println!("{}", client::USAGE);
+            ExitCode::SUCCESS
+        }
+        Err(client::ArgError::Bad(why)) => {
+            eprintln!("{why}");
             ExitCode::from(2)
         }
     }

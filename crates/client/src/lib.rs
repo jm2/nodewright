@@ -44,11 +44,11 @@ use settings::Settings;
 
 pub use sound::write_all as write_sounds;
 
-/// Command-line usage (desktop).
 /// The app's ID: the Linux packages' desktop entry, metainfo and icons, the
 /// Flatpak, and the macOS bundle identifier are named for it.
 pub const APP_ID: &str = "io.github.jm2.Nodewright";
 
+/// Command-line usage (desktop).
 pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
                   [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
                   [--mode last|dominion|timed|endless] [--level easy|normal|hard]
@@ -123,12 +123,33 @@ impl Launch {
     }
 
     /// From command-line arguments (without the program name).
-    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Launch, ArgError> {
         parse(args.into_iter())
     }
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
+/// Why a command line launches no game.
+#[derive(Debug)]
+pub enum ArgError {
+    /// `-h` or `--help`: print [`USAGE`] and exit successfully.
+    Help,
+    /// A mistake in the arguments, explained.
+    Bad(String),
+}
+
+impl From<String> for ArgError {
+    fn from(why: String) -> ArgError {
+        ArgError::Bad(why)
+    }
+}
+
+impl From<&str> for ArgError {
+    fn from(why: &str) -> ArgError {
+        ArgError::Bad(why.into())
+    }
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, ArgError> {
     let mut ais = 1usize;
     let mut humans = 2usize;
     let mut port = net::DEFAULT_PORT;
@@ -274,8 +295,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
                 }
                 density = Some(d);
             }
-            "-h" | "--help" => return Err(USAGE.into()),
-            other => return Err(format!("unknown option {other}\n{USAGE}")),
+            "-h" | "--help" => return Err(ArgError::Help),
+            other => return Err(format!("unknown option {other}\n{USAGE}").into()),
         }
     }
     if !seed_given {
