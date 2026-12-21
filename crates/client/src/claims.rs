@@ -15,10 +15,8 @@ pub type ClaimMaterial = ExtendedMaterial<StandardMaterial, ClaimPattern>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct ClaimPattern {
-    /// One texel per cell, written by [`texel`]. The shader samples texel
-    /// centres with the image's nearest-neighbour sampler.
+    /// One texel per cell, written by [`texel`].
     #[texture(100)]
-    #[sampler(101)]
     pub cells: Handle<Image>,
 }
 

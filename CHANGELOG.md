@@ -8,11 +8,6 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
-### Fixed
-
-- Claimed cells' fills and patterns were missing on Android phones with
-  Snapdragon (Adreno) graphics.
-
 ## [0.1.0] - 2026-12-19
 
 The first release.
