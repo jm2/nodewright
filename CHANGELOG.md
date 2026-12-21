@@ -8,7 +8,7 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-19
+## [0.1.0] - 2026-12-21
 
 The first release.
 
