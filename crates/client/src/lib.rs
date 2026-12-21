@@ -32,7 +32,9 @@ use bevy::input::InputSystems;
 use bevy::input::keyboard::Key;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::settings::{InstanceFlags, WgpuSettings};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{AppLifecycle, ExitCondition, PresentMode, WindowResolution};
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
@@ -383,26 +385,22 @@ pub fn run(cli: Launch) {
             ..default()
         }
     };
+    let plugins = DefaultPlugins.set(window).set(render_plugin());
     if cli.shot.is_some() {
         // Offscreen: no display server needed, and the loop runs flat out so
         // the printed frame rate measures the renderer, not a window cap.
         // Silent too: test renders shouldn't make noise.
         app.add_plugins((
-            DefaultPlugins
-                .set(window)
+            plugins
                 .disable::<WinitPlugin>()
                 .disable::<bevy::audio::AudioPlugin>(),
             ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO),
         ));
     } else if cfg!(target_os = "android") {
         // No gamepad support there yet (gilrs only logs an error).
-        app.add_plugins(
-            DefaultPlugins
-                .set(window)
-                .disable::<bevy::gilrs::GilrsPlugin>(),
-        );
+        app.add_plugins(plugins.disable::<bevy::gilrs::GilrsPlugin>());
     } else {
-        app.add_plugins(DefaultPlugins.set(window));
+        app.add_plugins(plugins);
     }
     let (screen, menu) = if cli.direct {
         let mut m = Menu::new(cli.page);
@@ -741,6 +739,26 @@ fn apply_settings(
         if w.mode != m {
             w.mode = m;
         }
+    }
+}
+
+/// Bevy's renderer settings, less wgpu's checks on indirect draws away from
+/// Windows. Release builds of Bevy drop those checks only when DX12 can't be
+/// picked, but its default list of backends names DX12 on every platform,
+/// so phones kept them, and on Adreno (Snapdragon) GPUs they throw away good
+/// indirect draws: every alpha-blended mesh (the claimed cells' fills, the
+/// lattice, the glows) vanished while opaque ones drew
+/// (bevyengine/bevy#26405). DX12 needs them, so Windows keeps them.
+/// `WGPU_VALIDATION_INDIRECT_CALL=1` turns them back on.
+fn render_plugin() -> RenderPlugin {
+    let mut wgpu = WgpuSettings::default();
+    if !cfg!(target_os = "windows") {
+        wgpu.instance_flags =
+            (wgpu.instance_flags - InstanceFlags::VALIDATION_INDIRECT_CALL).with_env();
+    }
+    RenderPlugin {
+        render_creation: wgpu.into(),
+        ..default()
     }
 }
 
