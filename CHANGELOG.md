@@ -15,6 +15,11 @@ own signing key still doesn't exist. Android won't install it over 0.1.0:
 uninstall that first, which deletes its settings. The same goes for the
 release after this one.
 
+### Added
+
+- Alt+Enter on Android 14 and later: a game running in a window, as on a
+  Googlebook, goes full screen, and back to the window.
+
 ### Fixed
 
 - The claimed cells' fills, the lattice and the glows were missing on phones

@@ -51,7 +51,7 @@
   <releases>
     <release version="0.1.1" date="2026-12-21">
       <description>
-        <p>Android: the claimed cells, the lattice and the glows are drawn on Adreno 8xx phones.</p>
+        <p>Android: the claimed cells, the lattice and the glows are drawn on Adreno 8xx phones, and Alt+Enter switches fullscreen where the game runs in a window.</p>
       </description>
     </release>
     <release version="0.1.0" date="2026-12-19">

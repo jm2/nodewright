@@ -181,6 +181,11 @@ On Android:
   desktop screenshot as a phone of that density would; see the README.
 - Back works as Esc. Text fields bring up the on-screen keyboard; tapping
   the field again finishes it.
+- Phones are always full screen, so Settings has no Fullscreen row. Where
+  Android runs the game in a window (a Googlebook, or a tablet's desktop
+  mode), Alt+Enter asks the system for fullscreen, and again for the window
+  back. That needs Android 14 or later, and Android only goes back to a
+  window that Alt+Enter left.
 - No gamepads yet.
 - Setting up a match for more than 8 players or a board over 64×64 shows
   a warning that a phone may run it slowly (ADR 0007); it's still allowed.

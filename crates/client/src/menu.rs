@@ -233,7 +233,8 @@ fn items(page: Page, m: &Menu) -> Vec<Item> {
             .map(Found)
             .chain([Address, JoinAddress, Back])
             .collect(),
-        // Phones are always full screen.
+        // Phones are always full screen, and where Android has windows,
+        // Alt+Enter asks it (lib.rs): it keeps no setting to show here.
         Page::Settings if cfg!(target_os = "android") => {
             vec![Name, Volume, Shadows, Bloom, Vsync, Back]
         }

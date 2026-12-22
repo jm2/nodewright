@@ -660,19 +660,16 @@ fn back_is_escape(logical: Res<ButtonInput<Key>>, mut keys: ResMut<ButtonInput<K
     }
 }
 
-/// Alt+Enter turns fullscreen on and off, anywhere in the game, and
-/// remembers it as the menu's Fullscreen setting does. (A phone app is
-/// always fullscreen.)
+/// Alt+Enter turns fullscreen on and off, anywhere in the game.
 fn fullscreen_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut settings: ResMut<Settings>) {
-    if !cfg!(target_os = "android") && toggle_fullscreen(&mut keys, &mut settings) {
-        settings.save();
+    if alt_enter(&mut keys) {
+        flip_fullscreen(&mut settings);
     }
 }
 
-/// Whether Alt+Enter was just pressed, and if so, flip the setting and use
-/// up the Enter press, so the menu doesn't also act on it. Runs before the
-/// menu reads the keys.
-fn toggle_fullscreen(keys: &mut ButtonInput<KeyCode>, settings: &mut Settings) -> bool {
+/// Whether Alt+Enter was just pressed, and if so, use up the Enter press,
+/// so the menu doesn't also act on it. Runs before the menu reads the keys.
+fn alt_enter(keys: &mut ButtonInput<KeyCode>) -> bool {
     let enter = [KeyCode::Enter, KeyCode::NumpadEnter];
     if !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) || !keys.any_just_pressed(enter) {
         return false;
@@ -680,8 +677,23 @@ fn toggle_fullscreen(keys: &mut ButtonInput<KeyCode>, settings: &mut Settings) -
     for k in enter {
         keys.clear_just_pressed(k);
     }
-    settings.fullscreen = !settings.fullscreen;
     true
+}
+
+/// Flip the menu's Fullscreen setting and remember it.
+#[cfg(not(target_os = "android"))]
+fn flip_fullscreen(settings: &mut Settings) {
+    settings.fullscreen = !settings.fullscreen;
+    settings.save();
+}
+
+/// Where Android runs the game in a window, as on a laptop, how it's shown
+/// is the system's to keep, not a setting of ours.
+#[cfg(target_os = "android")]
+fn flip_fullscreen(_: &mut Settings) {
+    if let Err(e) = android::toggle_fullscreen() {
+        warn!("Couldn't switch fullscreen: {e}");
+    }
 }
 
 /// On Android, the on-screen keyboard shows while a text field is edited.
@@ -967,32 +979,29 @@ mod tests {
         assert!(!loses_blended_draws(Some(740)), "not reported");
     }
 
-    /// Alt+Enter flips fullscreen and takes the Enter press, so a menu row
-    /// isn't chosen as well; Enter or Alt alone does neither.
+    /// Alt+Enter is one press of the fullscreen key and takes the Enter
+    /// press, so a menu row isn't chosen as well; Enter or Alt alone isn't.
     #[test]
-    fn alt_enter_toggles_fullscreen_and_uses_up_the_enter() {
-        let mut s = Settings::default();
+    fn alt_enter_counts_once_and_uses_up_the_enter() {
         let mut keys = ButtonInput::<KeyCode>::default();
         keys.press(KeyCode::Enter);
-        assert!(!toggle_fullscreen(&mut keys, &mut s));
-        assert!(keys.just_pressed(KeyCode::Enter) && !s.fullscreen);
+        assert!(!alt_enter(&mut keys));
+        assert!(keys.just_pressed(KeyCode::Enter));
 
         for (alt, enter) in [
             (KeyCode::AltLeft, KeyCode::Enter),
             (KeyCode::AltRight, KeyCode::NumpadEnter),
         ] {
-            let was = s.fullscreen;
             let mut keys = ButtonInput::<KeyCode>::default();
             keys.press(alt);
-            assert!(!toggle_fullscreen(&mut keys, &mut s));
+            assert!(!alt_enter(&mut keys));
             keys.clear(); // the next frame: Alt still held
             keys.press(enter);
-            assert!(toggle_fullscreen(&mut keys, &mut s));
-            assert_eq!(s.fullscreen, !was);
+            assert!(alt_enter(&mut keys));
             assert!(!keys.just_pressed(enter) && keys.pressed(enter));
-            // Held down, it doesn't flip again.
+            // Held down, it doesn't count again.
             keys.clear();
-            assert!(!toggle_fullscreen(&mut keys, &mut s));
+            assert!(!alt_enter(&mut keys));
         }
     }
 
