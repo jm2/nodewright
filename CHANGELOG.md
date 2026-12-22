@@ -8,7 +8,7 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-21
+## [0.1.1] - 2026-12-22
 
 The Android package is signed with a one-off key again, as the project's
 own signing key still doesn't exist. Android won't install it over 0.1.0:
@@ -24,6 +24,8 @@ release after this one.
 
 - The claimed cells' fills, the lattice and the glows were missing on phones
   with an Adreno 8xx GPU, such as those with a Snapdragon 8 Elite.
+- 3D objects and territory borders flickered on Intel GPUs using Mesa's
+  Vulkan driver.
 
 ## [0.1.0] - 2026-12-19
 
