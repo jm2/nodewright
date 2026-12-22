@@ -742,24 +742,49 @@ fn apply_settings(
     }
 }
 
-/// Bevy's renderer settings, less wgpu's checks on indirect draws away from
-/// Windows. Release builds of Bevy drop those checks only when DX12 can't be
-/// picked, but its default list of backends names DX12 on every platform,
-/// so phones kept them, and on Adreno (Snapdragon) GPUs they throw away good
-/// indirect draws: every alpha-blended mesh (the claimed cells' fills, the
-/// lattice, the glows) vanished while opaque ones drew
-/// (bevyengine/bevy#26405). DX12 needs them, so Windows keeps them.
-/// `WGPU_VALIDATION_INDIRECT_CALL=1` turns them back on.
+/// Bevy's renderer settings, less wgpu's checks on indirect draws where a
+/// GPU loses good draws to them. Bevy draws alpha-blended meshes that way
+/// (the claimed cells' fills, the lattice, the glows), and means to drop
+/// the checks from release builds, but keeps them wherever its list of
+/// backends names DX12, which by default is everywhere
+/// (bevyengine/bevy#26405). Other GPUs keep Bevy's choice.
 fn render_plugin() -> RenderPlugin {
     let mut wgpu = WgpuSettings::default();
-    if !cfg!(target_os = "windows") {
-        wgpu.instance_flags =
-            (wgpu.instance_flags - InstanceFlags::VALIDATION_INDIRECT_CALL).with_env();
+    if gpu_names().iter().any(|gpu| loses_checked_draws(gpu)) {
+        wgpu.instance_flags
+            .remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
     }
     RenderPlugin {
         render_creation: wgpu.into(),
         ..default()
     }
+}
+
+/// Whether wgpu's checks on indirect draws make this GPU, by its Vulkan
+/// device name, lose good ones. Seen on a OnePlus 15's Adreno 840
+/// (LineageOS 24), and not on a Googlebook, so it isn't every Adreno or
+/// all of Android: add a GPU here once it's seen to.
+fn loses_checked_draws(gpu: &str) -> bool {
+    gpu == "Adreno (TM) 840"
+}
+
+/// The Vulkan GPUs' names, for what has to be settled before Bevy picks
+/// one. Only Android needs them.
+#[cfg(target_os = "android")]
+fn gpu_names() -> Vec<String> {
+    let vulkan = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: vulkan,
+        flags: InstanceFlags::empty(),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let gpus = bevy::tasks::block_on(instance.enumerate_adapters(vulkan));
+    gpus.iter().map(|gpu| gpu.get_info().name).collect()
+}
+
+#[cfg(not(target_os = "android"))]
+fn gpu_names() -> Vec<String> {
+    Vec::new()
 }
 
 fn spawn_camera(
@@ -951,6 +976,22 @@ mod tests {
         // The desktop layout is unchanged: full size from 1280x720.
         assert_eq!(fit_scale(Vec2::new(1280.0, 720.0), false), 1.0);
         assert!(fit_scale(Vec2::new(1024.0, 600.0), false) < 0.84);
+    }
+
+    /// Only the GPU seen to lose them: not its predecessors, nor the
+    /// laptops' Adrenos, under Qualcomm's driver or Mesa's.
+    #[test]
+    fn only_the_adreno_840_goes_without_indirect_draw_checks() {
+        assert!(loses_checked_draws("Adreno (TM) 840"));
+        for gpu in [
+            "Adreno (TM) 740",
+            "Adreno (TM) X1-85",
+            "Turnip Adreno (TM) X1-85",
+            "Mali-G715",
+            "llvmpipe (LLVM 20.1.2, 256 bits)",
+        ] {
+            assert!(!loses_checked_draws(gpu), "{gpu}");
+        }
     }
 
     /// Alt+Enter flips fullscreen and takes the Enter press, so a menu row

@@ -2272,6 +2272,7 @@ dependencies = [
  "net",
  "proto",
  "sim",
+ "wgpu",
 ]
 
 [[package]]
