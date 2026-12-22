@@ -49,7 +49,12 @@
     <content_attribute id="violence-fantasy">mild</content_attribute>
   </content_rating>
   <releases>
-    <release version="0.1.0" date="2026-12-21">
+    <release version="0.1.1" date="2026-12-21">
+      <description>
+        <p>Android: draws the claimed cells, the lattice and the glows on Adreno 840 phones.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-19">
       <description>
         <p>The first release: skirmishes against the AI, LAN games, and the Android app.</p>
       </description>

@@ -4,7 +4,7 @@
 # dist/nodewright-VERSION-vendor.tar.xz and dist/THIRD-PARTY-LICENSES.txt
 # here, then run makepkg. pkgver must match Cargo.toml (scripts/release-check.sh).
 pkgname=nodewright
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Real-time territory game on a lattice"
 arch=(x86_64 aarch64)
