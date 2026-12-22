@@ -32,9 +32,10 @@ use bevy::input::InputSystems;
 use bevy::input::keyboard::Key;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
-use bevy::render::RenderPlugin;
+use bevy::render::get_adreno_model;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
-use bevy::render::settings::{InstanceFlags, WgpuSettings};
+use bevy::render::renderer::RenderAdapterInfo;
+use bevy::render::view::NoIndirectDrawing;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{AppLifecycle, ExitCondition, PresentMode, WindowResolution};
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
@@ -385,22 +386,26 @@ pub fn run(cli: Launch) {
             ..default()
         }
     };
-    let plugins = DefaultPlugins.set(window).set(render_plugin());
     if cli.shot.is_some() {
         // Offscreen: no display server needed, and the loop runs flat out so
         // the printed frame rate measures the renderer, not a window cap.
         // Silent too: test renders shouldn't make noise.
         app.add_plugins((
-            plugins
+            DefaultPlugins
+                .set(window)
                 .disable::<WinitPlugin>()
                 .disable::<bevy::audio::AudioPlugin>(),
             ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO),
         ));
     } else if cfg!(target_os = "android") {
         // No gamepad support there yet (gilrs only logs an error).
-        app.add_plugins(plugins.disable::<bevy::gilrs::GilrsPlugin>());
+        app.add_plugins(
+            DefaultPlugins
+                .set(window)
+                .disable::<bevy::gilrs::GilrsPlugin>(),
+        );
     } else {
-        app.add_plugins(plugins);
+        app.add_plugins(DefaultPlugins.set(window));
     }
     let (screen, menu) = if cli.direct {
         let mut m = Menu::new(cli.page);
@@ -742,55 +747,25 @@ fn apply_settings(
     }
 }
 
-/// Bevy's renderer settings, less wgpu's checks on indirect draws where a
-/// GPU loses good draws to them. Bevy draws alpha-blended meshes that way
-/// (the claimed cells' fills, the lattice, the glows), and means to drop
-/// the checks from release builds, but keeps them wherever its list of
-/// backends names DX12, which by default is everywhere
-/// (bevyengine/bevy#26405). Other GPUs keep Bevy's choice.
-fn render_plugin() -> RenderPlugin {
-    let mut wgpu = WgpuSettings::default();
-    if gpu_names().iter().any(|gpu| loses_checked_draws(gpu)) {
-        wgpu.instance_flags
-            .remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
-    }
-    RenderPlugin {
-        render_creation: wgpu.into(),
-        ..default()
-    }
-}
-
-/// Whether wgpu's checks on indirect draws make this GPU, by its Vulkan
-/// device name, lose good ones. Seen on a OnePlus 15's Adreno 840
-/// (LineageOS 24), and not on a Googlebook, so it isn't every Adreno or
-/// all of Android: add a GPU here once it's seen to.
-fn loses_checked_draws(gpu: &str) -> bool {
-    gpu == "Adreno (TM) 840"
-}
-
-/// The Vulkan GPUs' names, for what has to be settled before Bevy picks
-/// one. Only Android needs them.
-#[cfg(target_os = "android")]
-fn gpu_names() -> Vec<String> {
-    let vulkan = wgpu::Backends::VULKAN;
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: vulkan,
-        flags: InstanceFlags::empty(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let gpus = bevy::tasks::block_on(instance.enumerate_adapters(vulkan));
-    gpus.iter().map(|gpu| gpu.get_info().name).collect()
-}
-
-#[cfg(not(target_os = "android"))]
-fn gpu_names() -> Vec<String> {
-    Vec::new()
+/// Whether this phone's GPU loses the draws Bevy makes for alpha-blended
+/// meshes. wgpu checks those draws' arguments on the GPU first, and Adreno
+/// 8xx phones on Qualcomm's driver come out of that with nothing to draw:
+/// the claimed cells' fills, the lattice and the glows vanished while
+/// opaque meshes, whose draws wgpu doesn't check, were fine
+/// (bevyengine/bevy#26405). Kept to the family seen to do it, as not every
+/// Adreno does.
+///
+/// `adreno` is [`get_adreno_model`]'s answer: nothing off Android, on other
+/// GPUs and on Mesa's driver, and 0 for a name like X1-85.
+fn loses_blended_draws(adreno: Option<u32>) -> bool {
+    adreno.is_some_and(|model| (800..900).contains(&model))
 }
 
 fn spawn_camera(
     mut commands: Commands,
     rig: Res<camera::Rig>,
     settings: Res<Settings>,
+    gpu: Res<RenderAdapterInfo>,
     shot: Option<ResMut<Shot>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -837,6 +812,10 @@ fn spawn_camera(
     }
     if !settings.bloom {
         cam.remove::<Bloom>();
+    }
+    if loses_blended_draws(get_adreno_model(&gpu)) {
+        info!("{}: drawing directly, as it loses indirect draws", gpu.name);
+        cam.insert(NoIndirectDrawing);
     }
     let id = cam.id();
     commands.insert_resource(hud::UiCamera(id));
@@ -978,20 +957,14 @@ mod tests {
         assert!(fit_scale(Vec2::new(1024.0, 600.0), false) < 0.84);
     }
 
-    /// Only the GPU seen to lose them: not its predecessors, nor the
-    /// laptops' Adrenos, under Qualcomm's driver or Mesa's.
     #[test]
-    fn only_the_adreno_840_goes_without_indirect_draw_checks() {
-        assert!(loses_checked_draws("Adreno (TM) 840"));
-        for gpu in [
-            "Adreno (TM) 740",
-            "Adreno (TM) X1-85",
-            "Turnip Adreno (TM) X1-85",
-            "Mali-G715",
-            "llvmpipe (LLVM 20.1.2, 256 bits)",
-        ] {
-            assert!(!loses_checked_draws(gpu), "{gpu}");
+    fn only_adreno_8xx_phones_draw_directly() {
+        for model in [830, 840] {
+            assert!(loses_blended_draws(Some(model)), "Adreno {model}");
         }
+        assert!(!loses_blended_draws(None), "not Android, or not Adreno");
+        assert!(!loses_blended_draws(Some(0)), "named, like X1-85");
+        assert!(!loses_blended_draws(Some(740)), "not reported");
     }
 
     /// Alt+Enter flips fullscreen and takes the Enter press, so a menu row

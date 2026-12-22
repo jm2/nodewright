@@ -17,8 +17,8 @@ release after this one.
 
 ### Fixed
 
-- Android, on phones with an Adreno 840 GPU (seen on a OnePlus 15): the
-  claimed cells' fills, the lattice and the glows weren't drawn.
+- The claimed cells' fills, the lattice and the glows were missing on phones
+  with an Adreno 8xx GPU, such as those with a Snapdragon 8 Elite.
 
 ## [0.1.0] - 2026-12-19
 

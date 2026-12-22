@@ -18,13 +18,11 @@ ai = { path = "../ai" }
 proto = { path = "../proto" }
 net = { path = "../net" }
 
-# jni, ndk-context: Android's Wi-Fi multicast lock, for LAN discovery
-# (android.rs). The same versions android-activity already brings in.
-# wgpu: Bevy's own, to ask which GPU there is before Bevy uses it (lib.rs).
+# Android's Wi-Fi multicast lock, for LAN discovery (android.rs). The same
+# versions android-activity already brings in.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
 ndk-context = "0.1"
-wgpu = { version = "30", default-features = false, features = ["vulkan"] }
 
 [build-dependencies]
 embed-resource = "3"
