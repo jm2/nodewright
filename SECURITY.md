@@ -66,10 +66,10 @@ and the latest release's `Cargo.lock` every day. cargo-deny
 
 ## Verifying a download
 
-From the release after 0.1.1, the Android package is signed with the
+From the release after 0.1.2, the Android package is signed with the
 project's own key, and Android installs an update only if it has the same
-one. 0.1.0's and 0.1.1's are each signed with a one-off key, as the
-project's didn't exist yet: uninstall either before installing a later
+one. 0.1.0, 0.1.1 and 0.1.2 are each signed with a one-off key, as the
+project's didn't exist yet: uninstall any of them before installing a later
 release. The other packages aren't signed: no Developer ID or notarisation
 for macOS (the app is signed ad hoc, so macOS asks before its first launch),
 no Authenticode signature for Windows (SmartScreen may warn), and no GPG
