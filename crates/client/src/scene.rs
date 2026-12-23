@@ -174,6 +174,11 @@ pub fn setup_kit(
         "crystal",
         Cone::new(0.06, 0.42).mesh().resolution(5).build(),
     );
+    // Capture ripple ring (reused across all captures instead of leaking meshes).
+    add(
+        "ripple",
+        Annulus::new(0.95, 1.0).mesh().resolution(48).build(),
+    );
 
     let mut per =
         |f: &mut dyn FnMut(&mut Assets<StandardMaterial>, Color) -> Handle<StandardMaterial>| {
@@ -230,7 +235,9 @@ pub fn setup_kit(
 
     // Lights: a cool key from the left with shadows, a blue fill from the
     // right, and a faint navy ambient (the sketch's two-light setup).
-    commands.spawn((
+    // On Android (phones and laptops), two shadow cascades halve shadow-pass
+    // draw calls and VRAM while keeping the tabletop sharp.
+    let mut key = commands.spawn((
         DirectionalLight {
             color: Color::srgb(0.86, 0.9, 1.0),
             illuminance: 3200.0,
@@ -240,6 +247,17 @@ pub fn setup_kit(
         Transform::from_xyz(-8.0, 7.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
         KeyLight,
     ));
+    if cfg!(target_os = "android") {
+        key.insert(
+            bevy::light::CascadeShadowConfigBuilder {
+                num_cascades: 2,
+                first_cascade_far_bound: 16.0,
+                maximum_distance: 120.0,
+                ..default()
+            }
+            .build(),
+        );
+    }
     commands.spawn((
         DirectionalLight {
             color: Color::srgb(0.35, 0.6, 1.0),
@@ -377,6 +395,7 @@ pub fn build_board(
             ..default()
         })),
         Transform::from_xyz(w / 2.0, 0.0, h / 2.0),
+        NotShadowCaster,
         OnBoard,
     ));
     // The lattice.
@@ -690,7 +709,7 @@ pub fn sync_structure(
             ..default()
         });
         commands.spawn((
-            Mesh3d(meshes.add(Annulus::new(0.95, 1.0).mesh().resolution(48).build())),
+            kit.mesh("ripple"),
             MeshMaterial3d(mat.clone()),
             Transform::from_xyz(c.x, 0.02, c.y).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
             Ripple {
@@ -777,11 +796,9 @@ fn spawn_node(
         } else {
             kit.p(&kit.glow, owner)
         };
-        c.spawn(part(
-            kit,
-            "node_band",
-            band,
-            Transform::from_xyz(0.0, 0.18, 0.0),
+        c.spawn((
+            part(kit, "node_band", band, Transform::from_xyz(0.0, 0.18, 0.0)),
+            NotShadowCaster,
         ));
         c.spawn(part(
             kit,
@@ -794,11 +811,14 @@ fn spawn_node(
         } else {
             mat(&kit.bulb_off)
         };
-        let mut b = c.spawn(part(
-            kit,
-            "node_bulb",
-            bulb,
-            Transform::from_xyz(0.0, top + 0.08, 0.0),
+        let mut b = c.spawn((
+            part(
+                kit,
+                "node_bulb",
+                bulb,
+                Transform::from_xyz(0.0, top + 0.08, 0.0),
+            ),
+            NotShadowCaster,
         ));
         if sapped {
             // A node being sapped sputters like a failing light; each one
@@ -834,11 +854,14 @@ fn spawn_core(commands: &mut Commands, kit: &Kit, at: Vec2, owner: u16, alive: b
         } else {
             mat(&kit.darkm)
         };
-        c.spawn(part(
-            kit,
-            "core_ring",
-            trim.clone(),
-            Transform::from_xyz(0.0, 0.33, 0.0).with_rotation(rot8),
+        c.spawn((
+            part(
+                kit,
+                "core_ring",
+                trim.clone(),
+                Transform::from_xyz(0.0, 0.33, 0.0).with_rotation(rot8),
+            ),
+            NotShadowCaster,
         ));
         c.spawn(part(
             kit,
@@ -846,11 +869,9 @@ fn spawn_core(commands: &mut Commands, kit: &Kit, at: Vec2, owner: u16, alive: b
             mat(&kit.core_c),
             Transform::from_xyz(0.0, 0.725, 0.0),
         ));
-        c.spawn(part(
-            kit,
-            "core_band",
-            trim,
-            Transform::from_xyz(0.0, 0.77, 0.0),
+        c.spawn((
+            part(kit, "core_band", trim, Transform::from_xyz(0.0, 0.77, 0.0)),
+            NotShadowCaster,
         ));
         c.spawn(part(
             kit,
@@ -877,11 +898,14 @@ fn spawn_core(commands: &mut Commands, kit: &Kit, at: Vec2, owner: u16, alive: b
         }
         if alive {
             // The luminous tabletop's light column, rising from the reactor.
-            c.spawn(part(
-                kit,
-                "core_beam",
-                kit.p(&kit.bulb, owner),
-                Transform::from_xyz(0.0, 1.78, 0.0),
+            c.spawn((
+                part(
+                    kit,
+                    "core_beam",
+                    kit.p(&kit.bulb, owner),
+                    Transform::from_xyz(0.0, 1.78, 0.0),
+                ),
+                NotShadowCaster,
             ));
             for (k, hgt) in [1.42f32, 1.78, 2.14].into_iter().enumerate() {
                 c.spawn((
@@ -892,6 +916,7 @@ fn spawn_core(commands: &mut Commands, kit: &Kit, at: Vec2, owner: u16, alive: b
                         Transform::from_xyz(0.0, hgt, 0.0),
                     ),
                     Spin(k as f32 * 1.3),
+                    NotShadowCaster,
                 ));
             }
         }
@@ -978,11 +1003,14 @@ fn spawn_drone(commands: &mut Commands, kit: &Kit, owner: u16, kind: u8, at: Vec
                             Transform::from_xyz(0.33, 0.33, side * 0.13),
                         ));
                     }
-                    b.spawn(part(
-                        kit,
-                        "lamp",
-                        mat(&kit.lamp),
-                        Transform::from_xyz(0.27, 0.44, 0.0),
+                    b.spawn((
+                        part(
+                            kit,
+                            "lamp",
+                            mat(&kit.lamp),
+                            Transform::from_xyz(0.27, 0.44, 0.0),
+                        ),
+                        NotShadowCaster,
                     ));
                 });
             }
@@ -1014,11 +1042,14 @@ fn spawn_drone(commands: &mut Commands, kit: &Kit, owner: u16, kind: u8, at: Vec
                     paint.clone(),
                     Transform::from_xyz(0.02, 0.365, 0.0),
                 ));
-                c.spawn(part(
-                    kit,
-                    "lamp",
-                    mat(&kit.lamp),
-                    Transform::from_xyz(0.30, 0.26, 0.0),
+                c.spawn((
+                    part(
+                        kit,
+                        "lamp",
+                        mat(&kit.lamp),
+                        Transform::from_xyz(0.30, 0.26, 0.0),
+                    ),
+                    NotShadowCaster,
                 ));
             }
             _ => {
@@ -1050,11 +1081,14 @@ fn spawn_drone(commands: &mut Commands, kit: &Kit, owner: u16, kind: u8, at: Vec
                     Transform::from_xyz(0.42, 0.17, 0.0)
                         .with_rotation(Quat::from_rotation_z(-FRAC_PI_2)),
                 ));
-                c.spawn(part(
-                    kit,
-                    "lamp",
-                    mat(&kit.lamp),
-                    Transform::from_xyz(0.24, 0.24, 0.0),
+                c.spawn((
+                    part(
+                        kit,
+                        "lamp",
+                        mat(&kit.lamp),
+                        Transform::from_xyz(0.24, 0.24, 0.0),
+                    ),
+                    NotShadowCaster,
                 ));
             }
         }
@@ -1163,12 +1197,15 @@ pub fn animate(
         }
     }
     // Strategic view: the lattice fades so the territory map reads cleanly.
-    if let Ok(l) = lattice.single()
-        && let Some(mut m) = mats.get_mut(&l.0)
-    {
+    // Check immutably first so we don't trigger AssetEvent::Modified every frame.
+    if let Ok(l) = lattice.single() {
         let t = ((rig.zoom - 0.7) / 0.25).clamp(0.0, 1.0);
         let a = 1.0 - 0.75 * t * t * (3.0 - 2.0 * t);
-        if (m.base_color.alpha() - a).abs() > 0.005 {
+        if mats
+            .get(&l.0)
+            .is_some_and(|m| (m.base_color.alpha() - a).abs() > 0.005)
+            && let Some(mut m) = mats.get_mut(&l.0)
+        {
             m.base_color = palette::GRID.with_alpha(a);
         }
     }

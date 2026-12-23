@@ -95,6 +95,7 @@ pub struct Settings {
     pub name: String,
     pub shadows: bool,
     pub bloom: bool,
+    pub msaa: bool,
     pub vsync: bool,
     pub fullscreen: bool,
     /// Sound volume, 0 (off) to 10.
@@ -124,6 +125,7 @@ impl Default for Settings {
             name: "Player".into(),
             shadows: true,
             bloom: true,
+            msaa: true,
             vsync: true,
             fullscreen: false,
             volume: 7,
@@ -194,6 +196,7 @@ impl Settings {
                 "name" if !v.is_empty() => s.name = v.chars().take(NAME_MAX).collect(),
                 "shadows" => s.shadows = flag,
                 "bloom" => s.bloom = flag,
+                "msaa" => s.msaa = flag,
                 "vsync" => s.vsync = flag,
                 "fullscreen" => s.fullscreen = flag,
                 "volume" => s.volume = v.parse().unwrap_or(s.volume).min(10),
@@ -228,10 +231,11 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "# Nodewright settings\nname = {}\nshadows = {}\nbloom = {}\nvsync = {}\nfullscreen = {}\nvolume = {}\nopponents = {}\nsize = {}\nvictory = {}\ndifficulty = {}\nhumans = {}\nhost_ais = {}\naddress = {}\n",
+            "# Nodewright settings\nname = {}\nshadows = {}\nbloom = {}\nmsaa = {}\nvsync = {}\nfullscreen = {}\nvolume = {}\nopponents = {}\nsize = {}\nvictory = {}\ndifficulty = {}\nhumans = {}\nhost_ais = {}\naddress = {}\n",
             self.name,
             self.shadows,
             self.bloom,
+            self.msaa,
             self.vsync,
             self.fullscreen,
             self.volume,
@@ -271,6 +275,7 @@ mod tests {
         let s = Settings {
             name: "Ada".into(),
             shadows: false,
+            msaa: false,
             volume: 3,
             opponents: 7,
             size: 48,

@@ -41,6 +41,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::render::{RenderApp, RenderStartup, get_adreno_model, init_gpu_resource};
 use bevy::window::{AppLifecycle, ExitCondition, PresentMode, WindowResolution};
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
+#[cfg(target_os = "android")]
+use bevy::window::{WindowFocused, WindowResized};
 use bevy::winit::WinitPlugin;
 
 use menu::{Menu, Page, Screen};
@@ -57,7 +59,7 @@ pub const APP_ID: &str = "io.github.jm2.Nodewright";
 pub const USAGE: &str = "usage: nodewright [--ai N] [--size N] [--seed N] [--name NAME]
                   [--host [--humans N] [--port P]] [--join ADDR [--fp HEX]] [--find]
                   [--mode last|dominion|timed|endless] [--level easy|normal|hard]
-                  [--no-vsync] [--no-shadows] [--no-bloom] [--autoplay]
+                  [--no-vsync] [--no-shadows] [--no-bloom] [--no-msaa] [--autoplay]
                   [--screenshot PATH --after SECS [--res WxH] [--view X,Y,ZOOM,YAW]
                    [--iso PATH [--iso-view X,Y,CELLS]]...
                    [--cursor PX,PY] [--tool 0-4] [--menu [--page NAME]]
@@ -247,6 +249,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, ArgError> {
             "--no-vsync" => settings.vsync = false,
             "--no-shadows" => settings.shadows = false,
             "--no-bloom" => settings.bloom = false,
+            "--no-msaa" => settings.msaa = false,
             "--autoplay" => autoplay = true,
             "--screenshot" => {
                 shot_path = Some(PathBuf::from(
@@ -363,6 +366,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Launch, ArgError> {
 
 /// Run the game until it quits.
 pub fn run(cli: Launch) {
+    #[cfg(target_os = "android")]
+    let _exit = android::ExitGuard;
     if cli.touch {
         TOUCH_UI.store(true, Ordering::Relaxed);
     }
@@ -513,6 +518,9 @@ pub fn run(cli: Launch) {
             (take_screenshot, take_isometric).chain().after(hud::update),
         );
     }
+    #[cfg(target_os = "android")]
+    app.init_resource::<SystemBarRecheck>()
+        .add_systems(Update, (sync_system_bars, exit_if_finishing));
     app.run();
 }
 
@@ -661,9 +669,76 @@ fn back_is_escape(logical: Res<ButtonInput<Key>>, mut keys: ResMut<ButtonInput<K
 }
 
 /// Alt+Enter turns fullscreen on and off, anywhere in the game.
+#[cfg(not(target_os = "android"))]
 fn fullscreen_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut settings: ResMut<Settings>) {
     if alt_enter(&mut keys) {
-        flip_fullscreen(&mut settings);
+        settings.fullscreen = !settings.fullscreen;
+        settings.save();
+    }
+}
+
+/// Where Android runs the game in a window, as on a laptop, how it's shown
+/// is the system's to keep, not a setting of ours.
+#[cfg(target_os = "android")]
+fn fullscreen_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut recheck: ResMut<SystemBarRecheck>) {
+    if alt_enter(&mut keys) {
+        if let Err(e) = android::toggle_fullscreen() {
+            warn!("Couldn't switch fullscreen: {e}");
+        } else {
+            recheck.0 = Some(0.35);
+        }
+    }
+}
+
+/// Re-sync Android system bars shortly after an Alt+Enter request, in case the
+/// window manager finishes the transition without emitting a resize event.
+#[cfg(target_os = "android")]
+#[derive(Resource, Default)]
+struct SystemBarRecheck(Option<f32>);
+
+#[cfg(target_os = "android")]
+fn sync_system_bars(
+    time: Res<Time<Real>>,
+    mut init: Local<bool>,
+    mut recheck: ResMut<SystemBarRecheck>,
+    mut resized: MessageReader<WindowResized>,
+    mut focused: MessageReader<WindowFocused>,
+    mut life: MessageReader<AppLifecycle>,
+) {
+    let mut dirty = !*init;
+    *init = true;
+    for _ in resized.read() {
+        dirty = true;
+    }
+    for e in focused.read() {
+        dirty |= e.focused;
+    }
+    for e in life.read() {
+        dirty |= *e == AppLifecycle::Running;
+    }
+    if let Some(left) = recheck.0.as_mut() {
+        *left -= time.delta_secs();
+        if *left <= 0.0 {
+            recheck.0 = None;
+            dirty = true;
+        }
+    }
+    if dirty {
+        android::sync_system_bars();
+    }
+}
+
+/// Exit Bevy cleanly when Android is finishing the activity (e.g. window close
+/// button or taskbar close), since winit ignores `MainEvent::Destroy`.
+#[cfg(target_os = "android")]
+fn exit_if_finishing(mut life: MessageReader<AppLifecycle>, mut exit: MessageWriter<AppExit>) {
+    for e in life.read() {
+        if matches!(e, AppLifecycle::WillSuspend | AppLifecycle::Suspended)
+            && android::is_finishing()
+        {
+            exit.write(AppExit::Success);
+            return;
+        }
     }
 }
 
@@ -678,22 +753,6 @@ fn alt_enter(keys: &mut ButtonInput<KeyCode>) -> bool {
         keys.clear_just_pressed(k);
     }
     true
-}
-
-/// Flip the menu's Fullscreen setting and remember it.
-#[cfg(not(target_os = "android"))]
-fn flip_fullscreen(settings: &mut Settings) {
-    settings.fullscreen = !settings.fullscreen;
-    settings.save();
-}
-
-/// Where Android runs the game in a window, as on a laptop, how it's shown
-/// is the system's to keep, not a setting of ours.
-#[cfg(target_os = "android")]
-fn flip_fullscreen(_: &mut Settings) {
-    if let Err(e) = android::toggle_fullscreen() {
-        warn!("Couldn't switch fullscreen: {e}");
-    }
 }
 
 /// On Android, the on-screen keyboard shows while a text field is edited.
@@ -725,12 +784,16 @@ fn window_mode(s: &Settings) -> WindowMode {
     }
 }
 
+fn msaa(s: &Settings) -> Msaa {
+    if s.msaa { Msaa::Sample4 } else { Msaa::Off }
+}
+
 /// Settings changed in the menu take effect at once.
 fn apply_settings(
     mut commands: Commands,
     settings: Res<Settings>,
     mut lights: Query<&mut DirectionalLight, With<scene::KeyLight>>,
-    cams: Query<(Entity, Has<Bloom>), With<camera::MainCamera>>,
+    mut cams: Query<(Entity, Has<Bloom>, &mut Msaa), With<camera::MainCamera>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
     if !settings.is_changed() {
@@ -741,11 +804,15 @@ fn apply_settings(
             l.shadow_maps_enabled = settings.shadows;
         }
     }
-    for (e, has) in &cams {
+    let want_msaa = msaa(&settings);
+    for (e, has, mut cam_msaa) in &mut cams {
         if settings.bloom && !has {
             commands.entity(e).insert(scene::bloom());
         } else if !settings.bloom && has {
             commands.entity(e).remove::<Bloom>();
+        }
+        if *cam_msaa != want_msaa {
+            *cam_msaa = want_msaa;
         }
     }
     for mut w in &mut windows {
@@ -837,6 +904,7 @@ fn spawn_camera(
             ..default()
         },
         camera::projection(),
+        msaa(&settings),
         Tonemapping::TonyMcMapface,
         scene::bloom(),
         rig.transform(),
@@ -1125,5 +1193,13 @@ mod tests {
         let l = a(&["--touch", "--screenshot", "x.png", "--density", "2.625"]).unwrap();
         assert!(l.touch);
         assert_eq!(l.shot.map(|s| s.density), Some(Some(2.625)));
+    }
+
+    #[test]
+    fn no_msaa_flag_turns_off_msaa() {
+        let l = Launch::from_args(["--no-msaa".to_string()]).unwrap();
+        assert!(!l.settings.msaa);
+        assert_eq!(msaa(&l.settings), Msaa::Off);
+        assert_eq!(msaa(&Settings::default()), Msaa::Sample4);
     }
 }

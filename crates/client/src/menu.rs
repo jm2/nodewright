@@ -84,6 +84,7 @@ enum Item {
     Name,
     Shadows,
     Bloom,
+    Msaa,
     Vsync,
     Fullscreen,
     Volume,
@@ -111,7 +112,7 @@ impl Item {
         use Item::*;
         match self {
             Opponents | Board | Victory | Difficulty | Humans | AiSeats | Volume => Kind::Stepper,
-            Shadows | Bloom | Vsync | Fullscreen => Kind::Toggle,
+            Shadows | Bloom | Msaa | Vsync | Fullscreen => Kind::Toggle,
             Name | Address => Kind::Field,
             _ => Kind::Action,
         }
@@ -236,9 +237,9 @@ fn items(page: Page, m: &Menu) -> Vec<Item> {
         // Phones are always full screen, and where Android has windows,
         // Alt+Enter asks it (lib.rs): it keeps no setting to show here.
         Page::Settings if cfg!(target_os = "android") => {
-            vec![Name, Volume, Shadows, Bloom, Vsync, Back]
+            vec![Name, Volume, Shadows, Bloom, Msaa, Vsync, Back]
         }
-        Page::Settings => vec![Name, Volume, Shadows, Bloom, Vsync, Fullscreen, Back],
+        Page::Settings => vec![Name, Volume, Shadows, Bloom, Msaa, Vsync, Fullscreen, Back],
         Page::Paused => vec![Resume, MainMenu, Quit],
         Page::Result => {
             if m.last_game.as_ref().is_some_and(Options::hosts) {
@@ -267,6 +268,7 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
         Name => "Your name".into(),
         Shadows => "Shadows".into(),
         Bloom => "Glow".into(),
+        Msaa => "Anti-aliasing".into(),
         Vsync => "VSync".into(),
         Fullscreen => "Fullscreen".into(),
         Volume => "Sound".into(),
@@ -353,6 +355,7 @@ fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Opti
         Item::AiSeats => s.host_ais.to_string(),
         Item::Shadows => on(s.shadows),
         Item::Bloom => on(s.bloom),
+        Item::Msaa => on(s.msaa),
         Item::Vsync => on(s.vsync),
         Item::Fullscreen => on(s.fullscreen),
         Item::Volume if s.volume == 0 => "Off".into(),
@@ -392,6 +395,7 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
         Name => format!("Shown to the other players. {} it to change it.", change()),
         Shadows => "Shadows from the key light. Turn them off for speed on older hardware.".into(),
         Bloom => "The glow around lights and walls. Turn it off for speed.".into(),
+        Msaa => "Smooths jagged edges (4x MSAA). Turn it off for speed on high-resolution or integrated GPUs.".into(),
         Vsync => "Match the display's refresh rate. Off shows the highest frame rate, with some tearing.".into(),
         Fullscreen if touch_ui() => "Borderless fullscreen on the current display.".into(),
         Fullscreen => "Borderless fullscreen on the current display. Alt+Enter switches it anywhere.".into(),
@@ -1312,6 +1316,7 @@ pub fn act(
             }
             Item::Shadows => s.shadows = !s.shadows,
             Item::Bloom => s.bloom = !s.bloom,
+            Item::Msaa => s.msaa = !s.msaa,
             Item::Vsync => s.vsync = !s.vsync,
             Item::Fullscreen => s.fullscreen = !s.fullscreen,
             Item::Volume => s.volume = step(usize::from(s.volume), d, 0, 10) as u8,
