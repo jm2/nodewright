@@ -339,6 +339,7 @@ jobs:
     name: Sign the Android package
     needs: [prepare, android]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: ${{ needs.prepare.outputs.android_key == 'project' && 'android-release' || '' }}
     steps:
       # By exact name, so another job's upload can't stand in for the package.
@@ -355,6 +356,17 @@ jobs:
           ANDROID_KEY: ${{ needs.prepare.outputs.android_key }}
         run: |
           set -euo pipefail
+          apksigner=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          # The SHA-256 of every certificate APK is signed with, one a line. apksigner
+          # writes "Signer #1 certificate SHA-256 digest: ..." up to build-tools 36, and
+          # "V3.0 Signer: certificate SHA-256 digest: ..." from 37, so whatever comes
+          # before it counts: a signer this didn't know would otherwise go unchecked.
+          certificates() {
+            local certs
+            certs=$("$apksigner" verify --print-certs "$1") || return
+            { echo "### ${1##*/}"; echo '```'; echo "$certs"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            sed -n 's/^.* certificate SHA-256 digest: //p' <<< "$certs" | sort -u
+          }
           key="$RUNNER_TEMP/android.p12"
           trap 'rm -f "$key"' EXIT
           if [[ "$ANDROID_KEY" != project ]]; then
@@ -374,17 +386,22 @@ jobs:
             fi
             (umask 077 && base64 -d <<< "$KEYSTORE" > "$key")
           fi
-          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$apksigner" sign --ks "$key" --ks-pass env:KEYSTORE_PASSWORD \
             --v1-signing-enabled false --v4-signing-enabled false \
             --out nodewright-android.apk unsigned/nodewright-android-unsigned.apk
-          certs=$("$apksigner" verify --print-certs nodewright-android.apk)
-          { echo "### nodewright-android.apk"; echo '```'; echo "$certs"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          found=$(certificates nodewright-android.apk)
           if [[ "$ANDROID_KEY" == project ]]; then
             # A different key would make the release one no installed copy can update to.
             pin=${CERTIFICATE//:/}
-            [[ $(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs") == "${pin,,}" ]] || {
-              echo "nodewright-android.apk isn't signed with the certificate ANDROID_CERTIFICATE_SHA256 names" >&2
+            [[ "$found" == "${pin,,}" ]] || {
+              echo "nodewright-android.apk isn't signed with only the certificate ANDROID_CERTIFICATE_SHA256 names; found: '$found'" >&2
+              exit 1
+            }
+          else
+            # Still parse the certificate on dry/throwaway runs so a new apksigner
+            # output format stops a dry run instead of a release.
+            [[ "$found" =~ ^[0-9a-f]{64}$ ]] || {
+              echo "can't read one certificate for nodewright-android.apk from $apksigner; it gave: '$found'" >&2
               exit 1
             }
           fi
