@@ -56,8 +56,10 @@ its release notes: release.yml publishes it with the packages
 - Sample the claimed-cells texture with `textureSampleLevel` and nearest
   filtering instead of `textureLoad`, avoiding `wgpu-hal` 30's
   `OpImageQueryLevels` robustness polyfill on Mali GPUs.
-- Android: mute audio while the app is suspended in the background, and set
-  `android:allowBackup="false"` on the app manifest.
+- Android: mute audio while the app is suspended in the background, set
+  `android:allowBackup="false"` on the app manifest, and record fatal panics
+  and `wgpu` `RenderError`s in Android's crash buffer and native tombstones
+  instead of silently exiting via `EXIT_SELF`.
 
 ## [0.1.3] - 2026-12-27
 
