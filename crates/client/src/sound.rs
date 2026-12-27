@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::path::Path;
 
-use bevy::audio::{AudioPlayer, AudioSource, GlobalVolume, PlaybackSettings, Volume};
+use bevy::audio::{
+    AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, GlobalVolume, PlaybackSettings, Volume,
+};
 use bevy::prelude::*;
 use proto::EventView;
 use sim::PlayerId;
@@ -473,10 +475,12 @@ pub fn setup(mut commands: Commands, sources: Option<ResMut<Assets<AudioSource>>
 }
 
 /// Plays what's queued, keeping each sound to its rate.
+#[allow(clippy::too_many_arguments)]
 pub fn play(
     mut commands: Commands,
     sounds: Option<Res<Sounds>>,
     settings: Res<Settings>,
+    suspended: Res<crate::Suspended>,
     mut queue: ResMut<SoundQueue>,
     time: Res<Time>,
     mut last: Local<HashMap<usize, f64>>,
@@ -484,7 +488,7 @@ pub fn play(
 ) {
     let wanted = std::mem::take(&mut queue.0);
     let Some(sounds) = sounds else { return };
-    if settings.volume == 0 {
+    if settings.volume == 0 || suspended.0 {
         return;
     }
     let now = time.elapsed_secs_f64();
@@ -513,15 +517,34 @@ pub fn play(
     }
 }
 
-/// The volume setting, on a curve that sounds even across its steps, muted
-/// while the app is suspended in the background.
+fn sync_sink_mute<S: AudioSinkPlayback>(sink: &mut S, suspended: bool, suspended_changed: bool) {
+    if suspended {
+        if !sink.is_muted() {
+            sink.mute();
+        }
+    } else if suspended_changed && sink.is_muted() {
+        sink.unmute();
+    }
+}
+
+/// The volume setting, on a curve that sounds even across its steps. While
+/// suspended in the background, active sinks are muted (including any created
+/// while suspended) and `GlobalVolume` is zeroed so new playback starts silent;
+/// both restore on resume.
 pub fn volume(
     settings: Res<Settings>,
     suspended: Res<crate::Suspended>,
     global: Option<ResMut<GlobalVolume>>,
+    mut sinks: Query<&mut AudioSink>,
 ) {
+    let suspended_changed = suspended.is_changed();
+    if suspended.0 || suspended_changed {
+        for mut sink in &mut sinks {
+            sync_sink_mute(&mut *sink, suspended.0, suspended_changed);
+        }
+    }
     let Some(mut global) = global else { return };
-    if settings.is_changed() || suspended.is_changed() {
+    if settings.is_changed() || suspended_changed {
         let v = if suspended.0 {
             0.0
         } else {
@@ -713,5 +736,118 @@ mod tests {
         assert_eq!(&b[36..40], b"data");
         assert_eq!(b.len(), 44 + 8);
         assert_eq!(i16::from_le_bytes([b[46], b[47]]), 16383);
+    }
+
+    struct FakeSink {
+        actual: f32,
+        managed: Option<Volume>,
+    }
+
+    impl FakeSink {
+        fn new(volume: f32) -> Self {
+            Self {
+                actual: volume,
+                managed: None,
+            }
+        }
+    }
+
+    impl AudioSinkPlayback for FakeSink {
+        fn volume(&self) -> Volume {
+            self.managed.unwrap_or(Volume::Linear(self.actual))
+        }
+        fn set_volume(&mut self, volume: Volume) {
+            if self.is_muted() {
+                self.managed = Some(volume);
+            } else {
+                self.actual = volume.to_linear();
+            }
+        }
+        fn speed(&self) -> f32 {
+            1.0
+        }
+        fn set_speed(&self, _: f32) {}
+        fn play(&self) {}
+        fn position(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+        fn try_seek(&self, _: std::time::Duration) -> Result<(), bevy::audio::SeekError> {
+            Ok(())
+        }
+        fn pause(&self) {}
+        fn is_paused(&self) -> bool {
+            false
+        }
+        fn stop(&self) {}
+        fn empty(&self) -> bool {
+            false
+        }
+        fn is_muted(&self) -> bool {
+            self.managed.is_some()
+        }
+        fn mute(&mut self) {
+            self.managed = Some(self.volume());
+            self.actual = 0.0;
+        }
+        fn unmute(&mut self) {
+            if let Some(v) = self.managed.take() {
+                self.actual = v.to_linear();
+            }
+        }
+    }
+
+    #[test]
+    fn suspend_mutes_active_and_late_sinks_and_restores_on_resume() {
+        let mut active = FakeSink::new(0.55);
+        sync_sink_mute(&mut active, true, true);
+        assert!(active.is_muted());
+        assert_eq!(active.actual, 0.0);
+
+        // A sink spawned after WillSuspend (still suspended, unchanged flag)
+        // is also muted immediately.
+        let mut late = FakeSink::new(0.35);
+        sync_sink_mute(&mut late, true, false);
+        assert!(late.is_muted());
+        assert_eq!(late.actual, 0.0);
+
+        // Resume restores each sink's intended volume.
+        sync_sink_mute(&mut active, false, true);
+        sync_sink_mute(&mut late, false, true);
+        assert!(!active.is_muted());
+        assert_eq!(active.actual, 0.55);
+        assert!(!late.is_muted());
+        assert_eq!(late.actual, 0.35);
+    }
+
+    #[test]
+    fn play_skips_spawning_effects_while_suspended() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Settings::default())
+            .insert_resource(crate::Suspended(true))
+            .insert_resource(Assets::<AudioSource>::default())
+            .init_resource::<SoundQueue>()
+            .add_systems(Startup, setup)
+            .add_systems(Update, play);
+        app.world_mut().resource_mut::<SoundQueue>().push(Sfx::Win);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query::<&AudioPlayer<AudioSource>>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+
+        app.world_mut().resource_mut::<crate::Suspended>().0 = false;
+        app.world_mut().resource_mut::<SoundQueue>().push(Sfx::Win);
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query::<&AudioPlayer<AudioSource>>()
+                .iter(app.world())
+                .count(),
+            1
+        );
     }
 }
