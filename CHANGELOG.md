@@ -8,6 +8,22 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-27
+
+This is the first release whose Android package is signed with Nodewright's
+permanent project signing key (certificate SHA-256, compare with
+`apksigner verify --print-certs`:
+`73be90021fa4773228f2a8476f4a66320a22cc0bb1efd51d5323bac6e2a7b968`). Android
+won't install it over 0.1.0, 0.1.1 or 0.1.2 (which were signed with one-off
+keys): uninstall the previous version first, which deletes its settings, and
+future releases will update in place.
+
+### Changed
+
+- Updated dependencies, including `mdns-sd` 0.23.1 (mDNS discovery and
+  conflict-handling fixes) and `jni` 0.22.5 (Android JNI string-decoding and
+  binding fixes).
+
 ## [0.1.2] - 2026-12-23
 
 The Android package is signed with a one-off key again, as the project's
@@ -74,7 +90,8 @@ project's key, and Android won't install one over this one: uninstall
   installer, x86_64 and Arm), macOS (Apple silicon) and Android, with
   SHA-256 checksums and build provenance for each (SECURITY.md).
 
-[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/jm2/nodewright/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/jm2/nodewright/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/jm2/nodewright/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jm2/nodewright/releases/tag/v0.1.0
