@@ -22,6 +22,7 @@
         android:hasCode="false"
         android:extractNativeLibs="true"
         android:appCategory="game"
+        android:allowBackup="false"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <activity
             android:name="android.app.NativeActivity"

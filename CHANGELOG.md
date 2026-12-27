@@ -14,21 +14,29 @@ its release notes: release.yml publishes it with the packages
   fullscreen and deadlocking on minimize or focus loss when running on
   Qualcomm's proprietary Adreno Vulkan driver (which creates its DXGI
   swapchain without `MakeWindowAssociation(DXGI_MWA_NO_ALT_ENTER)`), by
-  guarding `Alt+Enter` ahead of DXGI's `WH_GETMESSAGE` hook and keeping
-  rendering on the window thread.
-- Windows ARM64 and Android: disable GPU mesh preprocessing, indirect drawing,
-  and GPU light clustering on Qualcomm's proprietary Adreno drivers (including
-  Snapdragon X1-45/X1-85 on Windows 11 ARM64 and Adreno 7xx/8xx on Android),
-  fixing missing alpha-blended lattice/claimed-cell draws, flickering meshes,
-  and GPU freezes under Bevy 0.20 / wgpu 30 (`bevyengine/bevy#24777`,
-  `#26405`, `#26691`, `#26928`, `gfx-rs/wgpu#11387`, `#11388`).
-- Android: disable Bevy's GPU mesh preprocessing on Arm Mali/Immortalis and
-  Imagination PowerVR GPUs, avoiding startup shader-compiler crashes in Bevy
-  0.20 / wgpu 30 on Pixel 8/9/9a (Mali-G715, `gfx-rs/wgpu#10290`) and Pixel
-  10/11 (PowerVR DXT/CXTP, `bevyengine/bevy#25788`).
+  guarding `Alt+Enter` ahead of DXGI's `WH_GETMESSAGE` hook (including after
+  swapchain reconfiguration or focus regain) and keeping rendering on the
+  window thread.
+- Disable GPU light clustering unconditionally (Nodewright uses only
+  directional and ambient lighting), avoiding unused per-frame compute/indirect
+  passes, `wgpu` 30.0.2's dropped `map_async` readback callbacks on surface
+  reconfigure (`gfx-rs/wgpu#11111`), and Bevy 0.20's crash in
+  `prepare_clusters_for_gpu_clustering` on `DeviceLost`
+  (`bevyengine/bevy#25609`).
+- Disable Bevy's GPU mesh preprocessing and indirect drawing on all Android
+  GPUs and on Qualcomm's proprietary Windows ARM64 Adreno drivers (Snapdragon
+  X1-45/X1-85), avoiding startup shader-compiler crashes on Mali-G715
+  (`gfx-rs/wgpu#10290`) and PowerVR C-Series (`bevyengine/bevy#25788`), as
+  well as dropped alpha-blended draws, flickering meshes, and GPU freezes on
+  Qualcomm Adreno (`bevyengine/bevy#24777`, `#26405`, `#26691`, `#26928`,
+  `gfx-rs/wgpu#11387`, `#11388`).
+- Strip `InstanceFlags::VALIDATION_INDIRECT_CALL` in non-Windows release
+  builds (`bevyengine/bevy#26405`), where DX12 cannot be selected.
 - Sample the claimed-cells texture with `textureSampleLevel` and nearest
   filtering instead of `textureLoad`, avoiding `wgpu-hal` 30's
   `OpImageQueryLevels` robustness polyfill on Mali GPUs.
+- Android: mute audio while the app is suspended in the background, and set
+  `android:allowBackup="false"` on the app manifest.
 
 ## [0.1.3] - 2026-12-27
 
