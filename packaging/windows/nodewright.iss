@@ -89,4 +89,15 @@ Name: "{group}\Uninstall Nodewright"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Nodewright"; Filename: "{app}\nodewright.exe"; Tasks: desktopicon
 
 [Run]
+; Per-machine installs already hold administrator privileges, so add Private/Domain
+; inbound UDP rules for LAN hosting and discovery (per-user installs stay UAC-free
+; and let Windows Defender Firewall prompt when LAN play is used).
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Nodewright (LAN)"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Nodewright (LAN)"" dir=in action=allow program=""{app}\nodewright.exe"" protocol=UDP profile=private,domain"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Nodewright Server (LAN)"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Nodewright Server (LAN)"" dir=in action=allow program=""{app}\nodewright-server.exe"" protocol=UDP profile=private,domain"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{app}\nodewright.exe"; Description: "{cm:LaunchProgram,Nodewright}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Nodewright (LAN)"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode; RunOnceId: "RemoveNodewrightFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Nodewright Server (LAN)"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode; RunOnceId: "RemoveNodewrightServerFirewall"

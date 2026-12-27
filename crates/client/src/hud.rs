@@ -635,8 +635,8 @@ pub fn update(
         }
         if let Some((addr, fp)) = &s.hosting {
             out.push_str(&format!(
-                "\nOthers can join from Join LAN game,\nor by this computer's address, port {}.\nCertificate {}",
-                addr.port(),
+                "{}\nCertificate {}",
+                join_hint(&s.reach, addr.port()),
                 fp.short()
             ));
         }
@@ -738,5 +738,49 @@ pub fn recolour_swatches(s: Res<Session>, mut q: Query<(&mut BackgroundColor, &R
             let c = palette::team(p.id);
             bg.0 = if p.alive { c } else { c.with_alpha(0.3) };
         }
+    }
+}
+
+/// How others reach a game this machine hosts: from their Join page, or by
+/// typing one of this host's LAN addresses (the best two, when there are
+/// several networks).
+fn join_hint(reach: &[std::net::SocketAddr], port: u16) -> String {
+    let typed: Vec<String> = reach
+        .iter()
+        .take(2)
+        .map(|&a| net::discovery::address_text(a))
+        .collect();
+    if typed.is_empty() {
+        format!(
+            "\nOthers can join from Join LAN game,\nor by this computer's address, port {port}."
+        )
+    } else {
+        format!(
+            "\nOthers can join from Join LAN game,\nor by address: {} (UDP {port}).",
+            typed.join(" or ")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lobby_says_where_to_join() {
+        let a = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
+        assert!(join_hint(&[], 47420).contains("port 47420."));
+        let two = join_hint(
+            &[
+                a("192.168.1.20:47420"),
+                a("10.0.0.7:47420"),
+                a("10.1.0.1:47420"),
+            ],
+            47420,
+        );
+        assert!(
+            two.contains("by address: 192.168.1.20 or 10.0.0.7 (UDP 47420)."),
+            "{two}"
+        );
     }
 }
