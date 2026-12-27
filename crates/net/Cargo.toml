@@ -21,7 +21,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 serde = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
-mdns-sd = "0.22"
+mdns-sd = "0.23"
 sha2 = "0.11"
 
 [lints]
