@@ -279,11 +279,12 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
 request:
 
 - **Linux:** `cargo fmt --check`, clippy with warnings as errors,
-  `cargo test`, and shellcheck over `scripts/`.
-- **Licences:** cargo-deny (`deny.toml`) checks that every dependency's
-  licence is on the same list as `packaging/about.toml` and that every crate
-  comes from crates.io. A second, non-blocking job reports security
-  advisories.
+  `cargo test`, shellcheck over `scripts/`, and the workflow supply-chain
+  rules (`scripts/test_workflows.py`).
+- **Licences and advisories:** cargo-deny (`deny.toml`) checks that every
+  dependency's licence is on the same list as `packaging/about.toml`, that
+  every crate comes from crates.io, and that none has a RustSec advisory or
+  has been yanked.
 - **Windows:** a `cargo check` of both binaries against the MinGW target.
 - **Android:** `scripts/build-android.sh --profile release` with the
   runner's newest NDK: one APK for phones (arm64) and x86_64 emulators,
@@ -294,7 +295,10 @@ request:
 Every action is pinned to a full commit SHA, and the jobs check out without
 keeping GitHub's token. Dependabot (`.github/dependabot.yml`) proposes
 updates to those pins and to the crates, once a new version has been out for a
-week. `.github/workflows/advisories.yml` checks main's and the latest
-release's `Cargo.lock` for security advisories every day, and the release
-packages come from `.github/workflows/release.yml`
-([packaging.md](packaging.md)).
+week; `.github/workflows/dependabot-automerge.yml` enables auto-merge for
+clean Cargo semver-patch PRs once the required CI checks pass (GitHub Actions
+updates always wait for review). `.github/workflows/advisories.yml` checks
+main's and the latest release's `Cargo.lock` for security advisories every
+day, `.github/workflows/container-pins.yml` checks the digest-pinned build
+containers every day (`scripts/container-pins.py`), and the release packages
+come from `.github/workflows/release.yml` ([packaging.md](packaging.md)).

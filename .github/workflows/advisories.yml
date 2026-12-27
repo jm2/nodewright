@@ -12,7 +12,7 @@ name: Rust advisories
 
 on:
   schedule:
-    - cron: "17 5 * * *"
+    - cron: "29 5 * * *"
   workflow_dispatch:
 
 permissions:
@@ -23,19 +23,21 @@ jobs:
   main:
     name: cargo-deny advisories (main)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The version CI installs (ci.yml).
       - name: Install cargo-deny
-        run: cargo install --locked cargo-deny --version 0.22.0
+        run: cargo install --locked cargo-deny --version 0.22.3
       - name: main's Cargo.lock
         run: cargo deny --locked check advisories
 
   release:
     name: cargo-deny advisories (latest release)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       # main's deny.toml (the policy) ...
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +73,7 @@ jobs:
           persist-credentials: false
       - name: Install cargo-deny
         if: steps.release.outputs.tag != ''
-        run: cargo install --locked cargo-deny --version 0.22.0
+        run: cargo install --locked cargo-deny --version 0.22.3
       - name: The latest release's Cargo.lock (${{ steps.release.outputs.tag }})
         if: steps.release.outputs.tag != ''
         working-directory: release

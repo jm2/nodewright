@@ -146,6 +146,9 @@ programs have no Authenticode signature (SmartScreen may warn), and the
   The workflow makes it from the commit it builds; it isn't committed.
 - `.github/workflows/advisories.yml` checks main's and the latest release's
   `Cargo.lock` against the RustSec advisory database every day.
+- `.github/workflows/container-pins.yml` checks the digest-pinned build
+  containers every day (`scripts/container-pins.py --check`; `--update`
+  re-pins) and keeps an issue open while a tag has moved.
 
 **Tested so far**, in containers: the `.deb` (built and installed on Ubuntu
 24.04) and the `.rpm` (built on Ubuntu 24.04, its contents and
