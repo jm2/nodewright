@@ -685,10 +685,9 @@ pub fn pump(mut s: ResMut<Session>, time: Res<Time>) {
     let now = time.elapsed_secs_f64();
     if let Some(b) = &s.browser {
         let found = b.lock().expect("browser lock").poll();
-        if let Some(g) = found
-            .into_iter()
-            .find(|g| g.info.major == proto::PROTOCOL_MAJOR && g.info.free > 0)
-            && let Some(&addr) = g.addrs.first()
+        if let Some(g) = found.into_iter().find(|g| {
+            g.info.major == proto::PROTOCOL_MAJOR && g.info.free > 0 && !g.addrs.is_empty()
+        }) && let Some(&addr) = g.addrs.first()
         {
             let link = net::connect(addr, g.info.fingerprint, &s.opts.name);
             s.link = Some(Mutex::new(Box::new(link)));

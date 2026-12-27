@@ -91,6 +91,7 @@ enum Item {
     Address,
     JoinAddress,
     RefreshJoin,
+    JoinPage,
     Found(usize),
     StartSkirmish,
     StartHost,
@@ -112,7 +113,9 @@ impl Item {
     fn kind(self) -> Kind {
         use Item::*;
         match self {
-            Opponents | Board | Victory | Difficulty | Humans | AiSeats | Volume => Kind::Stepper,
+            Opponents | Board | Victory | Difficulty | Humans | AiSeats | Volume | JoinPage => {
+                Kind::Stepper
+            }
             Shadows | Bloom | Msaa | Vsync | Fullscreen => Kind::Toggle,
             Name | Address => Kind::Field,
             _ => Kind::Action,
@@ -137,6 +140,8 @@ pub struct Menu {
     queue: Vec<(Item, i32)>,
     browser: Option<net::discovery::Browser>,
     found: Vec<net::discovery::Found>,
+    /// Current page of discovered LAN games when `found.len() > join_list_cap()`.
+    join_page: usize,
     /// When the current Join LAN scan started (menu elapsed seconds).
     join_scan_since: Option<f64>,
     /// This machine's LAN addresses, looked up when the Host page opens.
@@ -176,6 +181,7 @@ impl Menu {
             queue: Vec::new(),
             browser: None,
             found: Vec::new(),
+            join_page: 0,
             join_scan_since: None,
             lan: Vec::new(),
             note: None,
@@ -194,6 +200,7 @@ impl Menu {
     /// acquires the Wi-Fi multicast lock).
     pub fn refresh_browser(&mut self) {
         self.found.clear();
+        self.join_page = 0;
         self.join_scan_since = None;
         self.note = None;
         if let Some(b) = self.browser.as_mut() {
@@ -217,9 +224,13 @@ impl Menu {
         self.editing = false;
         self.note = None;
         if page == Page::Host {
-            self.lan = net::discovery::lan_addrs();
+            self.lan = net::discovery::lan_addrs()
+                .into_iter()
+                .filter(std::net::IpAddr::is_ipv4)
+                .collect();
         }
         if page == Page::Join {
+            self.join_page = 0;
             self.join_scan_since = None;
             if self.browser.is_none() {
                 match net::discovery::Browser::new() {
@@ -238,6 +249,7 @@ impl Menu {
         } else {
             self.browser = None;
             self.found.clear();
+            self.join_page = 0;
             self.join_scan_since = None;
         }
     }
@@ -247,6 +259,7 @@ impl Menu {
         self.editing = false;
         self.browser = None;
         self.found.clear();
+        self.join_page = 0;
         self.join_scan_since = None;
     }
 
@@ -275,16 +288,34 @@ fn join_list_cap() -> usize {
 /// How long the Join page shows "Searching..." before reporting none found.
 const JOIN_SCAN_SECS: f64 = 4.0;
 
+fn join_pages(total: usize, cap: usize) -> usize {
+    total.div_ceil(cap.max(1)).max(1)
+}
+
+fn join_page_slice(total: usize, page: usize, cap: usize) -> std::ops::Range<usize> {
+    let cap = cap.max(1);
+    let pages = join_pages(total, cap);
+    let p = page.min(pages - 1);
+    let start = p * cap;
+    start..(start + cap).min(total)
+}
+
 fn items(page: Page, m: &Menu) -> Vec<Item> {
     use Item::*;
     match page {
         Page::Main => vec![Skirmish, Host, Join, Settings, Quit],
         Page::Skirmish => vec![Opponents, Difficulty, Board, Victory, StartSkirmish, Back],
         Page::Host => vec![Humans, AiSeats, Difficulty, Board, Victory, StartHost, Back],
-        Page::Join => (0..m.found.len().min(join_list_cap()))
-            .map(Found)
-            .chain([RefreshJoin, Address, JoinAddress, Back])
-            .collect(),
+        Page::Join => {
+            let cap = join_list_cap();
+            let slice = join_page_slice(m.found.len(), m.join_page, cap);
+            let mut out: Vec<Item> = slice.map(Found).collect();
+            if m.found.len() > cap {
+                out.push(JoinPage);
+            }
+            out.extend([RefreshJoin, Address, JoinAddress, Back]);
+            out
+        }
         // Phones are always full screen, and where Android has windows,
         // Alt+Enter asks it (lib.rs): it keeps no setting to show here.
         Page::Settings if cfg!(target_os = "android") => {
@@ -326,6 +357,7 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
         Address => "Address".into(),
         JoinAddress => "Join this address".into(),
         RefreshJoin => "Refresh".into(),
+        JoinPage => "More games".into(),
         Found(i) => m
             .found
             .get(i)
@@ -415,6 +447,11 @@ fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Opti
         Item::Name => format!("{}{caret}", s.name),
         Item::Address if s.address.is_empty() && !editing => "host or host:port".into(),
         Item::Address => format!("{}{caret}", s.address),
+        Item::JoinPage => {
+            let pages = join_pages(m.found.len(), join_list_cap());
+            let page = m.join_page.min(pages - 1) + 1;
+            format!("{page} / {pages}")
+        }
         Item::Found(i) => {
             let g = m.found.get(i)?;
             match g.addrs.first() {
@@ -466,6 +503,7 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
         ),
         JoinAddress => "Connect to the address above.".into(),
         RefreshJoin => "Search the local network again for open games.".into(),
+        JoinPage => "Browse more games found on this network.".into(),
         Found(i) => m.found.get(i).map_or_else(String::new, |g| {
             let at = g
                 .addrs
@@ -545,7 +583,9 @@ fn join_status_line(m: &Menu, now: f64) -> String {
     if total > 0 {
         let cap = join_list_cap();
         if total > cap {
-            format!("LOCAL NETWORK  -  {total} found (showing {cap})")
+            let pages = join_pages(total, cap);
+            let page = m.join_page.min(pages - 1) + 1;
+            format!("LOCAL NETWORK  -  {total} games found (page {page}/{pages})")
         } else if total == 1 {
             "LOCAL NETWORK  -  1 game found".into()
         } else {
@@ -1573,6 +1613,10 @@ pub fn act(
                 }
             },
             Item::RefreshJoin => menu.refresh_browser(),
+            Item::JoinPage => {
+                let pages = join_pages(menu.found.len(), join_list_cap());
+                menu.join_page = step(menu.join_page.min(pages - 1), d, 0, pages - 1);
+            }
             Item::Found(i) => {
                 let target = menu.found.get(i).and_then(|g| {
                     let addr = *g.addrs.first()?;
@@ -1733,6 +1777,8 @@ pub fn watch(
             })
             .collect();
         menu.found = found;
+        let pages = join_pages(menu.found.len(), join_list_cap());
+        menu.join_page = menu.join_page.min(pages - 1);
     }
 }
 
@@ -1843,5 +1889,17 @@ mod tests {
             next_focus_after_rebuild(Some(Page::Join), &empty, 1, &with_game, true),
             2
         );
+    }
+
+    #[test]
+    fn join_pagination_reaches_every_discovered_game() {
+        assert_eq!(join_pages(0, 2), 1);
+        assert_eq!(join_pages(2, 2), 1);
+        assert_eq!(join_pages(5, 2), 3);
+        assert_eq!(join_page_slice(5, 0, 2), 0..2);
+        assert_eq!(join_page_slice(5, 1, 2), 2..4);
+        assert_eq!(join_page_slice(5, 2, 2), 4..5);
+        // Out-of-range page clamps to the last valid page.
+        assert_eq!(join_page_slice(5, 9, 2), 4..5);
     }
 }
