@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What the game needs from Android's Java side, called through JNI. The
 //! app has no Java code of its own (NativeActivity), so the calls go to
 //! the platform's classes directly.

@@ -185,7 +185,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08@sha256:111099b6eb3dab58357243adadd105d897457245c735dda9f81e58e95622b766 # freedesktop-26.08, 2026-12-18
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08@sha256:218bdea6fb192f190fbbe85c6012cf527e9f5765df99c3997ee0aa3732122383 # freedesktop-26.08, 2026-12-27
       options: --privileged
     strategy:
       fail-fast: false
@@ -424,7 +424,7 @@ jobs:
     needs: [prepare, notices]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie, 2026-12-10
+    container: debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # trixie, 2026-12-27
     strategy:
       fail-fast: false
       matrix:
@@ -462,7 +462,7 @@ jobs:
     needs: [prepare, notices]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    container: registry.fedoraproject.org/fedora:45@sha256:781a22526f6639ccf964f54f4974e45f61354ac2d3840381fc00619984f620ce # 45, 2026-12-10
+    container: registry.fedoraproject.org/fedora:45@sha256:024ca3174951235b039b6103d7d99011f65d740c0d641645f76ce16056c76fa8 # 45, 2026-12-27
     strategy:
       fail-fast: false
       matrix:
@@ -501,7 +501,7 @@ jobs:
     needs: [prepare, notices]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    container: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062 # base-devel, 2026-12-10
+    container: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 # base-devel, 2026-12-27
     steps:
       # git first, so the checkout is a repository: scripts/dist.sh archives HEAD.
       - name: Install git
