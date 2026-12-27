@@ -177,6 +177,8 @@ pub struct ServerHandle {
     /// The QUIC address actually bound (port 0 picks a free one).
     pub addr: Option<SocketAddr>,
     pub fingerprint: Option<Fingerprint>,
+    /// Non-fatal LAN discovery warning when advertising failed or degraded.
+    pub discovery_warning: Option<String>,
     inbound: mpsc::Sender<Inbound>,
     next_conn: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -204,6 +206,9 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
     let mut fingerprint = None;
     let mut net = None;
     if let Some(bind) = cfg.bind {
+        if !bind.ip().is_loopback() {
+            discovery::nudge_windows_firewall();
+        }
         let (qcfg, fp) = tls::server_config()?;
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -222,7 +227,7 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
         net = Some((h, stop_tx));
     }
 
-    let advert = match (cfg.advertise, addr) {
+    let (advert, discovery_warning) = match (cfg.advertise, addr) {
         (true, Some(a)) => {
             let humans = cfg.seats.iter().filter(|s| **s == SeatKind::Human).count() as u16;
             let humans = humans.saturating_sub(cfg.reserved_seats);
@@ -234,10 +239,17 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
                 seats: cfg.seats.len() as u16,
                 fingerprint,
             };
-            // Discovery is a convenience: a game still runs without it.
-            discovery::advertise(&info, a.port()).ok()
+            // Discovery is a convenience: a game still runs without it, but
+            // surface any failure or degradation so the caller can log it.
+            match discovery::advertise(&info, a.port()) {
+                Ok(ad) => {
+                    let warn = ad.warning().map(str::to_string);
+                    (Some(ad), warn)
+                }
+                Err(e) => (None, Some(format!("LAN discovery couldn't start: {e}"))),
+            }
         }
-        _ => None,
+        _ => (None, None),
     };
 
     let s = stop.clone();
@@ -248,6 +260,7 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
     Ok(ServerHandle {
         addr,
         fingerprint,
+        discovery_warning,
         inbound: in_tx,
         next_conn,
         stop,
@@ -281,6 +294,19 @@ impl ServerHandle {
     /// pass, so the match clocks stop too, and commands are refused.
     pub fn set_paused(&self, paused: bool) {
         let _ = self.inbound.send(Inbound::Pause(paused));
+    }
+
+    /// Where others on the LAN can join this game, best first: the
+    /// machine's LAN addresses when listening on all of them.
+    pub fn lan_addrs(&self) -> Vec<SocketAddr> {
+        match self.addr {
+            Some(a) if a.ip().is_unspecified() => crate::discovery::lan_addrs()
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, a.port()))
+                .collect(),
+            Some(a) => vec![a],
+            None => Vec::new(),
+        }
     }
 
     /// True once the game loop has ended (match over and stop requested, or failed).

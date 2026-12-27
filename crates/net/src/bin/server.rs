@@ -97,7 +97,24 @@ fn main() {
         fp.to_hex()
     );
     if cfg.advertise {
-        println!("Advertised on the LAN as _nodewright._udp");
+        println!(
+            "Advertised on the LAN as _nodewright._udp and UDP {}",
+            net::discovery::DISCOVERY_PORT
+        );
+    }
+    if let Some(w) = &server.discovery_warning {
+        eprintln!("warning: {w}");
+    }
+    let addrs: Vec<String> = server
+        .lan_addrs()
+        .into_iter()
+        .map(net::discovery::address_text)
+        .collect();
+    if !addrs.is_empty() {
+        println!(
+            "Players can pick it from Join LAN game, or join by address: {}",
+            addrs.join(", ")
+        );
     }
     // Watch the game as a spectator would: via a local link that holds no seat.
     while !server.finished() {

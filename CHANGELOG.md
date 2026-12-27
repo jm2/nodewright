@@ -8,8 +8,29 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
+### Added
+
+- LAN server browser improvements on the Join LAN game page: explicit
+  **Local network** (with live scanning status, open-seat count and host IP,
+  and a **Refresh** action) and **Direct connect** sections, backed by dual
+  mDNS + UDP broadcast discovery (UDP port 47421) deduplicated by certificate
+  fingerprint.
+- Host page, lobby, and `nodewright-server` now display the host's reachable
+  LAN IP address(es) alongside the UDP port.
+
 ### Fixed
 
+- LAN discovery: rank discovered host addresses by matching local subnet
+  instead of lexicographical order (avoiding Docker/WSL/Hyper-V/APIPA virtual
+  NICs beating LAN IPs), log discovery degradation warnings instead of
+  dropping them, and re-probe on Android right after acquiring the Wi-Fi
+  multicast lock.
+- Windows & macOS firewall/local-network prompts: nudge Windows Defender
+  Firewall proactively when hosting or browsing on the LAN (UDP-only binds
+  otherwise stay silent), add Private/Domain inbound UDP rules during
+  all-users Inno Setup installs (cleaned up on uninstall), and declare
+  `NSBonjourServices` (`_nodewright._udp`) in `Info.plist` for macOS Sequoia
+  Local Network Privacy.
 - Windows ARM64: prevent DXGI from hijacking `Alt+Enter` into exclusive
   fullscreen and deadlocking on minimize or focus loss when running on
   Qualcomm's proprietary Adreno Vulkan driver (which creates its DXGI

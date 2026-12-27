@@ -90,6 +90,7 @@ enum Item {
     Volume,
     Address,
     JoinAddress,
+    RefreshJoin,
     Found(usize),
     StartSkirmish,
     StartHost,
@@ -136,6 +137,10 @@ pub struct Menu {
     queue: Vec<(Item, i32)>,
     browser: Option<net::discovery::Browser>,
     found: Vec<net::discovery::Found>,
+    /// When the current Join LAN scan started (menu elapsed seconds).
+    join_scan_since: Option<f64>,
+    /// This machine's LAN addresses, looked up when the Host page opens.
+    lan: Vec<std::net::IpAddr>,
     /// A problem to show under the items (bad address, discovery failed).
     note: Option<String>,
     /// The setup of the last match started from the menu, for "Play again".
@@ -171,6 +176,8 @@ impl Menu {
             queue: Vec::new(),
             browser: None,
             found: Vec::new(),
+            join_scan_since: None,
+            lan: Vec::new(),
             note: None,
             last_game: None,
             over_since: None,
@@ -183,21 +190,55 @@ impl Menu {
         m
     }
 
+    /// Re-query the LAN for open games (Refresh button, or after Android
+    /// acquires the Wi-Fi multicast lock).
+    pub fn refresh_browser(&mut self) {
+        self.found.clear();
+        self.join_scan_since = None;
+        self.note = None;
+        if let Some(b) = self.browser.as_mut() {
+            b.refresh();
+        } else if self.page == Some(Page::Join) {
+            match net::discovery::Browser::new() {
+                Ok(b) => {
+                    if let Some(w) = b.warning() {
+                        warn!("{w}");
+                    }
+                    self.browser = Some(b);
+                }
+                Err(e) => self.note = Some(format!("LAN discovery isn't available: {e}")),
+            }
+        }
+    }
+
     pub fn open(&mut self, page: Page) {
         self.page = Some(page);
         self.focus = 0;
         self.editing = false;
         self.note = None;
+        if page == Page::Host {
+            self.lan = net::discovery::lan_addrs();
+        }
         if page == Page::Join {
+            self.join_scan_since = None;
             if self.browser.is_none() {
                 match net::discovery::Browser::new() {
-                    Ok(b) => self.browser = Some(b),
+                    Ok(b) => {
+                        if let Some(w) = b.warning() {
+                            warn!("{w}");
+                        }
+                        self.browser = Some(b);
+                    }
                     Err(e) => self.note = Some(format!("LAN discovery isn't available: {e}")),
                 }
+            } else if let Some(b) = self.browser.as_mut() {
+                b.refresh();
+                self.found.clear();
             }
         } else {
             self.browser = None;
             self.found.clear();
+            self.join_scan_since = None;
         }
     }
 
@@ -206,6 +247,7 @@ impl Menu {
         self.editing = false;
         self.browser = None;
         self.found.clear();
+        self.join_scan_since = None;
     }
 
     /// Back from a sub-page to the main menu, with the item that led there in focus.
@@ -224,15 +266,24 @@ impl Menu {
     }
 }
 
+/// Discovered LAN games shown on the Join page before capping, so a crowded
+/// network never overflows a phone's screen.
+fn join_list_cap() -> usize {
+    if touch_ui() { 2 } else { 6 }
+}
+
+/// How long the Join page shows "Searching..." before reporting none found.
+const JOIN_SCAN_SECS: f64 = 4.0;
+
 fn items(page: Page, m: &Menu) -> Vec<Item> {
     use Item::*;
     match page {
         Page::Main => vec![Skirmish, Host, Join, Settings, Quit],
         Page::Skirmish => vec![Opponents, Difficulty, Board, Victory, StartSkirmish, Back],
         Page::Host => vec![Humans, AiSeats, Difficulty, Board, Victory, StartHost, Back],
-        Page::Join => (0..m.found.len())
+        Page::Join => (0..m.found.len().min(join_list_cap()))
             .map(Found)
-            .chain([Address, JoinAddress, Back])
+            .chain([RefreshJoin, Address, JoinAddress, Back])
             .collect(),
         // Phones are always full screen, and where Android has windows,
         // Alt+Enter asks it (lib.rs): it keeps no setting to show here.
@@ -274,6 +325,7 @@ fn label(item: Item, m: &Menu, screen: Screen) -> String {
         Volume => "Sound".into(),
         Address => "Address".into(),
         JoinAddress => "Join this address".into(),
+        RefreshJoin => "Refresh".into(),
         Found(i) => m
             .found
             .get(i)
@@ -365,7 +417,14 @@ fn value(item: Item, s: &Settings, m: &Menu, editing: bool, blink: bool) -> Opti
         Item::Address => format!("{}{caret}", s.address),
         Item::Found(i) => {
             let g = m.found.get(i)?;
-            format!("{} seats", g.info.seats)
+            match g.addrs.first() {
+                Some(&addr) => format!(
+                    "{} open  {}",
+                    g.info.free,
+                    net::discovery::address_text(addr)
+                ),
+                None => format!("{} seats", g.info.seats),
+            }
         }
         _ => return None,
     })
@@ -406,17 +465,30 @@ fn help(item: Item, s: &Settings, m: &Menu, session: &Session) -> String {
             net::DEFAULT_PORT
         ),
         JoinAddress => "Connect to the address above.".into(),
+        RefreshJoin => "Search the local network again for open games.".into(),
         Found(i) => m.found.get(i).map_or_else(String::new, |g| {
-            let at = g.addrs.first().map_or_else(String::new, |a| format!(" at {a}"));
-            format!("Join this game{at}.")
+            let at = g
+                .addrs
+                .first()
+                .map_or_else(String::new, |&a| format!(" at {}", net::discovery::address_text(a)));
+            format!(
+                "Join this game ({} of {} seats open){at}.",
+                g.info.free, g.info.seats
+            )
         }),
         StartSkirmish => format!(
             "{} AI opponents on a {1} x {1} board.",
             s.opponents, s.size
         ),
         StartHost => format!(
-            "Open the lobby: {} players and {} AI on a {2} x {2} board.",
-            s.humans, s.host_ais, s.size
+            "Open the lobby: {} players and {} AI on a {2} x {2} board. Others pick it from Join LAN game{3}.",
+            s.humans,
+            s.host_ais,
+            s.size,
+            match m.lan.first() {
+                Some(ip) => format!(", or type {ip}"),
+                None => String::new(),
+            }
         ),
         Back => "Back to the main menu.".into(),
         Resume => "Back to the match.".into(),
@@ -460,6 +532,64 @@ pub struct NoteText;
 pub struct HeadingText;
 #[derive(Component)]
 pub struct SubText;
+#[derive(Component)]
+pub struct JoinStatusText;
+#[derive(Component)]
+pub struct JoinEmptyText;
+
+fn join_status_line(m: &Menu, now: f64) -> String {
+    if m.browser.is_none() {
+        return "LOCAL NETWORK  -  Unavailable".into();
+    }
+    let total = m.found.len();
+    if total > 0 {
+        let cap = join_list_cap();
+        if total > cap {
+            format!("LOCAL NETWORK  -  {total} found (showing {cap})")
+        } else if total == 1 {
+            "LOCAL NETWORK  -  1 game found".into()
+        } else {
+            format!("LOCAL NETWORK  -  {total} games found")
+        }
+    } else if m.join_scan_since.is_none_or(|t| now - t < JOIN_SCAN_SECS) {
+        "LOCAL NETWORK  -  Searching...".into()
+    } else {
+        "LOCAL NETWORK  -  No games found".into()
+    }
+}
+
+fn join_empty_line(m: &Menu, now: f64) -> String {
+    if m.browser.is_none() {
+        "LAN discovery is unavailable. Enter an address below.".into()
+    } else if m.join_scan_since.is_none_or(|t| now - t < JOIN_SCAN_SECS) {
+        "Searching for games on this network...".into()
+    } else {
+        "No LAN games found yet. Press Refresh or enter an address below.".into()
+    }
+}
+
+fn next_focus_after_rebuild(
+    page: Option<Page>,
+    old_items: &[Item],
+    old_focus: usize,
+    new_items: &[Item],
+    editing: bool,
+) -> usize {
+    let was = old_items.get(old_focus).copied();
+    let had_found = old_items.iter().any(|i| matches!(i, Item::Found(_)));
+    let has_found = new_items.iter().any(|i| matches!(i, Item::Found(_)));
+    if page == Some(Page::Join)
+        && !had_found
+        && has_found
+        && !editing
+        && matches!(was, None | Some(Item::RefreshJoin))
+    {
+        return 0;
+    }
+    was.and_then(|w| new_items.iter().position(|&i| i == w))
+        .unwrap_or(old_focus)
+        .min(new_items.len().saturating_sub(1))
+}
 
 const ACCENT: Color = palette::ICE;
 const SHADE: Color = Color::srgba(0.039, 0.059, 0.118, 0.94);
@@ -498,13 +628,11 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
     if menu.drawn.as_ref() == Some(&key) {
         return;
     }
-    // Keep the focus on the same item if it's still there.
-    let was = menu.items.get(menu.focus).copied();
+    // Keep the focus on the same item if it's still there; on the Join page,
+    // automatically focus the first discovered game when the list fills unless
+    // the player has already moved into Direct Connect.
+    menu.focus = next_focus_after_rebuild(menu.page, &menu.items, menu.focus, &want, menu.editing);
     menu.items = want;
-    menu.focus = was
-        .and_then(|w| menu.items.iter().position(|&i| i == w))
-        .unwrap_or(menu.focus)
-        .min(menu.items.len().saturating_sub(1));
     menu.drawn = Some(key);
     let Ok(root) = root.single() else { return };
     commands.entity(root).despawn_children();
@@ -514,8 +642,33 @@ pub fn build(mut commands: Commands, mut menu: ResMut<Menu>, root: Query<Entity,
     // On a touch screen a sub-page's Back sits beside its heading, not at
     // the foot of the list, so a long page still fits a phone's height.
     let header_back = touch && !page.overlay() && page != Page::Main;
+    let join_empty = page == Page::Join && menu.found.is_empty();
     let rows = |p: &mut ChildSpawnerCommands| {
+        if page == Page::Join {
+            spawn_section(p, "LOCAL NETWORK", true, false, touch);
+            if join_empty {
+                p.spawn((
+                    Text::new("Searching for games on this network..."),
+                    font(if touch { 14.0 } else { 15.0 }),
+                    TextColor(palette::MUTED),
+                    Node {
+                        margin: UiRect::new(
+                            px(12),
+                            px(0),
+                            px(2),
+                            px(if touch { 2.0 } else { 4.0 }),
+                        ),
+                        max_width: px(if touch { 420.0 } else { 440.0 }),
+                        ..default()
+                    },
+                    JoinEmptyText,
+                ));
+            }
+        }
         for (i, &item) in menu.items.iter().enumerate() {
+            if page == Page::Join && item == Item::Address {
+                spawn_section(p, "DIRECT CONNECT", false, true, touch);
+            }
             if !(header_back && item == Item::Back) {
                 spawn_row(p, i, item);
             }
@@ -867,6 +1020,44 @@ fn spawn_back(p: &mut ChildSpawnerCommands, i: usize) {
     });
 }
 
+fn spawn_section(
+    p: &mut ChildSpawnerCommands,
+    title: &str,
+    live_status: bool,
+    top_gap: bool,
+    touch: bool,
+) {
+    let node = Node {
+        margin: UiRect::new(
+            px(12),
+            px(0),
+            px(if top_gap {
+                if touch { 6.0 } else { 12.0 }
+            } else {
+                0.0
+            }),
+            px(if touch { 2.0 } else { 4.0 }),
+        ),
+        ..default()
+    };
+    if live_status {
+        p.spawn((
+            Text::new(title),
+            font(12.0),
+            TextColor(ACCENT.with_alpha(0.75)),
+            node,
+            JoinStatusText,
+        ));
+    } else {
+        p.spawn((
+            Text::new(title),
+            font(12.0),
+            TextColor(ACCENT.with_alpha(0.75)),
+            node,
+        ));
+    }
+}
+
 fn spawn_row(p: &mut ChildSpawnerCommands, i: usize, item: Item) {
     let kind = item.kind();
     let act =
@@ -982,6 +1173,8 @@ pub fn refresh(
         Query<&mut TextSpan, With<NoteText>>,
         Query<&mut Text, With<HeadingText>>,
         Query<&mut Text, With<SubText>>,
+        Query<&mut Text, With<JoinStatusText>>,
+        Query<&mut Text, With<JoinEmptyText>>,
     )>,
 ) {
     if menu.page.is_none() {
@@ -1074,6 +1267,21 @@ pub fn refresh(
         }
         if let Ok(mut t) = texts.p5().single_mut() {
             t.0 = sub;
+        }
+    }
+    if menu.page == Some(Page::Join) {
+        let now = time.elapsed_secs_f64();
+        let status = join_status_line(&menu, now);
+        if let Ok(mut t) = texts.p6().single_mut()
+            && t.0 != status
+        {
+            t.0 = status;
+        }
+        let empty = join_empty_line(&menu, now);
+        if let Ok(mut t) = texts.p7().single_mut()
+            && t.0 != empty
+        {
+            t.0 = empty;
         }
     }
 }
@@ -1364,6 +1572,7 @@ pub fn act(
                     ))
                 }
             },
+            Item::RefreshJoin => menu.refresh_browser(),
             Item::Found(i) => {
                 let target = menu.found.get(i).and_then(|g| {
                     let addr = *g.addrs.first()?;
@@ -1512,6 +1721,9 @@ pub fn watch(
             }
         }
     }
+    if menu.page == Some(Page::Join) {
+        menu.join_scan_since.get_or_insert(now);
+    }
     if let Some(b) = menu.browser.as_mut() {
         let found: Vec<_> = b
             .poll()
@@ -1599,5 +1811,37 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    #[test]
+    fn join_page_focuses_first_found_game_without_stealing_address_focus() {
+        let empty = vec![
+            Item::RefreshJoin,
+            Item::Address,
+            Item::JoinAddress,
+            Item::Back,
+        ];
+        let with_game = vec![
+            Item::Found(0),
+            Item::RefreshJoin,
+            Item::Address,
+            Item::JoinAddress,
+            Item::Back,
+        ];
+        // Waiting on Refresh (default index 0): jumps onto Found(0).
+        assert_eq!(
+            next_focus_after_rebuild(Some(Page::Join), &empty, 0, &with_game, false),
+            0
+        );
+        // Already moved to Address (index 1 -> now index 2): stays on Address.
+        assert_eq!(
+            next_focus_after_rebuild(Some(Page::Join), &empty, 1, &with_game, false),
+            2
+        );
+        // Actively typing in Address: stays on Address.
+        assert_eq!(
+            next_focus_after_rebuild(Some(Page::Join), &empty, 1, &with_game, true),
+            2
+        );
     }
 }

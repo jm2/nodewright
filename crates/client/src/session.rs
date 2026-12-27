@@ -192,6 +192,8 @@ pub struct Session {
     pub fingerprint: Option<Fingerprint>,
     /// Address and fingerprint others can use to join a game hosted here.
     pub hosting: Option<(SocketAddr, Fingerprint)>,
+    /// While hosting: where others on the LAN can join, best first.
+    pub reach: Vec<SocketAddr>,
     pub toasts: Vec<Toast>,
     /// Events not yet turned into effects.
     pub events: Vec<EventView>,
@@ -226,6 +228,7 @@ impl Session {
             mirror: None,
             fingerprint: None,
             hosting: None,
+            reach: Vec::new(),
             toasts: Vec::new(),
             events: Vec::new(),
             heard: Vec::new(),
@@ -289,6 +292,9 @@ impl Session {
             }
             Mode::Discover => match net::discovery::Browser::new() {
                 Ok(b) => {
+                    if let Some(w) = b.warning() {
+                        warn!("{w}");
+                    }
                     s.browser = Some(Mutex::new(b));
                     s.status = Status::Finding;
                 }
@@ -301,9 +307,13 @@ impl Session {
     fn host(&mut self, cfg: ServerConfig) {
         match net::start(cfg) {
             Ok(server) => {
+                if let Some(w) = &server.discovery_warning {
+                    warn!("{w}");
+                }
                 if let (Some(a), Some(f)) = (server.addr, server.fingerprint) {
                     self.hosting = Some((a, f));
                 }
+                self.reach = server.lan_addrs();
                 self.link = Some(Mutex::new(Box::new(server.join_local(&self.opts.name))));
                 self.server = Some(Mutex::new(server));
             }
