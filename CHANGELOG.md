@@ -8,6 +8,16 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
+### Fixed
+
+- Android: disable Bevy's GPU mesh preprocessing on Arm Mali/Immortalis and
+  Imagination PowerVR GPUs, avoiding startup shader-compiler crashes in Bevy
+  0.20 / wgpu 30 on Pixel 8/9/9a (Mali-G715, `gfx-rs/wgpu#10290`) and Pixel
+  10/11 (PowerVR DXT/CXTP, `bevyengine/bevy#25788`).
+- Sample the claimed-cells texture with `textureSampleLevel` and nearest
+  filtering instead of `textureLoad`, avoiding `wgpu-hal` 30's
+  `OpImageQueryLevels` robustness polyfill on Mali GPUs.
+
 ## [0.1.3] - 2026-12-27
 
 This is the first release whose Android package is signed with Nodewright's
