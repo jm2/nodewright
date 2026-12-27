@@ -15,8 +15,11 @@ pub type ClaimMaterial = ExtendedMaterial<StandardMaterial, ClaimPattern>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct ClaimPattern {
-    /// One texel per cell, written by [`texel`].
+    /// One texel per cell, written by [`texel`]. Sampled with nearest
+    /// filtering rather than `textureLoad` to avoid Mali's `OpImageQueryLevels`
+    /// compiler crash under `wgpu-hal` 30.0.2 (`gfx-rs/wgpu#10290`).
     #[texture(100)]
+    #[sampler(101)]
     pub cells: Handle<Image>,
 }
 

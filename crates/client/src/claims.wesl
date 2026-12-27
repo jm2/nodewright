@@ -16,6 +16,7 @@ import bevy_pbr::render::{
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var claims: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var claims_sampler: sampler;
 
 // Opacity of a claimed cell's fill, and of its pattern's marks.
 const FILL: f32 = 0.1725;
@@ -26,7 +27,11 @@ fn cell_at(c: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     if any(c < vec2(0)) || any(c >= dims) {
         return vec4(0.0);
     }
-    return textureLoad(claims, c, 0);
+    // Sample at the texel centre with the image's nearest sampler rather than
+    // textureLoad, which triggers wgpu-hal 30's OpImageQueryLevels robustness
+    // polyfill on Mali-G715 (gfx-rs/wgpu#10290).
+    let uv = (vec2<f32>(c) + 0.5) / vec2<f32>(dims);
+    return textureSampleLevel(claims, claims_sampler, uv, 0.0);
 }
 
 fn box_sdf(q: vec2<f32>, half: vec2<f32>) -> f32 {
