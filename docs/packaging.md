@@ -68,8 +68,6 @@ an earlier run left can reach a release.
 3. Run the workflow on the tag:
    `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`. (Run from a
    branch with a tag, it stops: the provenance would name the branch.)
-   Until the project's Android key is set up, add `-f android_key=throwaway`
-   ([below](#android-signing)).
 4. Check the draft release (assets, notes), then publish it.
 
 A prerelease (`v0.2.0-rc.1`) works the same way; the version in every file
