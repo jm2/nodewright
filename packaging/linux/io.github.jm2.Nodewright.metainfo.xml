@@ -49,6 +49,11 @@
     <content_attribute id="violence-fantasy">mild</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.1.5" date="2026-12-27">
+      <description>
+        <p>Fixes the Android Mali Vulkan crash 2–3 seconds after launch by backporting upstream wgpu-hal descriptor pool fragmentation recovery, poolSizeCount hardening, and VK_EXT_image_robustness fallback.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-27">
       <description>
         <p>Upgrades the LAN server browser with dual mDNS and UDP discovery, subnet-aware IP ranking, host LAN IP hints, and Windows/macOS firewall prompts; hardens Android (Mali/PowerVR/Adreno) and Windows ARM64 Qualcomm Adreno rendering; and persists Android panics and renderer errors in crash logs and tombstones.</p>
