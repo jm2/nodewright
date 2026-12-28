@@ -8,6 +8,8 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-27
+
 ### Fixed
 
 - Android / Mali Vulkan: backport upstream `wgpu-hal` descriptor pool
@@ -155,7 +157,8 @@ project's key, and Android won't install one over this one: uninstall
   installer, x86_64 and Arm), macOS (Apple silicon) and Android, with
   SHA-256 checksums and build provenance for each (SECURITY.md).
 
-[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/jm2/nodewright/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/jm2/nodewright/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jm2/nodewright/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/jm2/nodewright/compare/v0.1.1...v0.1.2
