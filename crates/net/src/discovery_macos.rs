@@ -45,6 +45,7 @@ const POLLHUP: i16 = 0x0010;
 const POLLNVAL: i16 = 0x0020;
 
 #[repr(C)]
+#[allow(dead_code)]
 struct PollFd {
     fd: c_int,
     events: i16,
@@ -52,6 +53,7 @@ struct PollFd {
 }
 
 #[repr(C)]
+#[allow(dead_code)]
 struct SockAddr {
     sa_len: u8,
     sa_family: u8,
@@ -148,7 +150,7 @@ unsafe extern "C" {
         context: *mut c_void,
     ) -> DNSServiceErrorType;
     fn DNSServiceGetAddrInfo(
-        sd_ref: DNSServiceRef,
+        sd_ref: *mut DNSServiceRef,
         flags: DNSServiceFlags,
         interface_index: u32,
         protocol: DNSServiceProtocol,
@@ -960,20 +962,20 @@ impl BrowserSession {
         }
         // SAFETY: Exclusive access outside `DNSServiceProcessResult`.
         unsafe { (*state_ptr).policy_denied = policy_denied };
-        if dirty || !removed_fps.is_empty() {
-            if let Ok(mut guard) = shared.lock() {
-                guard.entries = self
-                    .entries
-                    .iter()
-                    .map(|(k, e)| {
-                        (
-                            k.clone(),
-                            (e.info.clone(), e.port, e.ips.iter().copied().collect()),
-                        )
-                    })
-                    .collect();
-                guard.removed_fps.extend(removed_fps);
-            }
+        if (dirty || !removed_fps.is_empty())
+            && let Ok(mut guard) = shared.lock()
+        {
+            guard.entries = self
+                .entries
+                .iter()
+                .map(|(k, e)| {
+                    (
+                        k.clone(),
+                        (e.info.clone(), e.port, e.ips.iter().copied().collect()),
+                    )
+                })
+                .collect();
+            guard.removed_fps.extend(removed_fps);
         }
         policy_denied
     }

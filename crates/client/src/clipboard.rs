@@ -65,9 +65,10 @@ fn platform_read_text() -> Option<String> {
         if cls.is_null() {
             return None;
         }
-        let send0: MsgSend0 = std::mem::transmute(objc_msgSend as *const ());
-        let send1: MsgSend1 = std::mem::transmute(objc_msgSend as *const ());
-        let send_cstr: MsgSendCstr = std::mem::transmute(objc_msgSend as *const ());
+        let msg_send: unsafe extern "C" fn() = objc_msgSend;
+        let send0 = std::mem::transmute::<unsafe extern "C" fn(), MsgSend0>(msg_send);
+        let send1 = std::mem::transmute::<unsafe extern "C" fn(), MsgSend1>(msg_send);
+        let send_cstr = std::mem::transmute::<unsafe extern "C" fn(), MsgSendCstr>(msg_send);
 
         let pb = send0(cls, sel_registerName(c"generalPasteboard".as_ptr()));
         if pb.is_null() {
