@@ -327,6 +327,13 @@ impl Session {
         self.browser.is_some() || self.hosting.is_some()
     }
 
+    /// Whether the OS appears to be blocking LAN discovery while hosting.
+    pub fn discovery_blocked(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|s| s.lock().expect("server lock").discovery_blocked())
+    }
+
     /// This session uses the local network (hosting, browsing, or joining).
     #[cfg(target_os = "android")]
     pub fn uses_local_network(&self) -> bool {

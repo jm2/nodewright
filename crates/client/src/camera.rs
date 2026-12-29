@@ -254,51 +254,54 @@ pub fn control(
     zoom_steps -= touch.zoom.ln() * 8.0;
     rig.target_yaw += touch.twist;
 
-    // Keyboard.
-    let k = |c: KeyCode| keys.pressed(c);
-    if k(KeyCode::Equal) || k(KeyCode::NumpadAdd) {
-        zoom_steps -= 6.0 * dt;
-    }
-    if k(KeyCode::Minus) || k(KeyCode::NumpadSubtract) {
-        zoom_steps += 6.0 * dt;
-    }
-    for (code, dir) in [(KeyCode::KeyQ, -1.0), (KeyCode::KeyE, 1.0)] {
-        if keys.just_pressed(code) {
-            // Tap: the next 45° step.
-            let steps = (rig.target_yaw / FRAC_PI_4).round() + dir;
-            rig.target_yaw = steps * FRAC_PI_4;
-            rig.held = 0.0;
-        } else if keys.pressed(code) {
-            rig.held += dt;
-            if rig.held > 0.3 {
-                rig.target_yaw += dir * PI * 0.6 * dt;
+    // Keyboard (ignored while Command, Control or Alt is held so OS/window
+    // shortcuts don't spin or pan the camera).
+    if !crate::has_non_shift_modifier(&keys) {
+        let k = |c: KeyCode| keys.pressed(c);
+        if k(KeyCode::Equal) || k(KeyCode::NumpadAdd) {
+            zoom_steps -= 6.0 * dt;
+        }
+        if k(KeyCode::Minus) || k(KeyCode::NumpadSubtract) {
+            zoom_steps += 6.0 * dt;
+        }
+        for (code, dir) in [(KeyCode::KeyQ, -1.0), (KeyCode::KeyE, 1.0)] {
+            if keys.just_pressed(code) {
+                // Tap: the next 45° step.
+                let steps = (rig.target_yaw / FRAC_PI_4).round() + dir;
+                rig.target_yaw = steps * FRAC_PI_4;
+                rig.held = 0.0;
+            } else if keys.pressed(code) {
+                rig.held += dt;
+                if rig.held > 0.3 {
+                    rig.target_yaw += dir * PI * 0.6 * dt;
+                }
             }
         }
-    }
-    let mut pan = Vec2::ZERO;
-    for (codes, v) in [
-        ([KeyCode::KeyW, KeyCode::ArrowUp], fwd),
-        ([KeyCode::KeyS, KeyCode::ArrowDown], -fwd),
-        ([KeyCode::KeyA, KeyCode::ArrowLeft], -right),
-        ([KeyCode::KeyD, KeyCode::ArrowRight], right),
-    ] {
-        if keys.any_pressed(codes) {
-            pan += v;
+        let mut pan = Vec2::ZERO;
+        for (codes, v) in [
+            ([KeyCode::KeyW, KeyCode::ArrowUp], fwd),
+            ([KeyCode::KeyS, KeyCode::ArrowDown], -fwd),
+            ([KeyCode::KeyA, KeyCode::ArrowLeft], -right),
+            ([KeyCode::KeyD, KeyCode::ArrowRight], right),
+        ] {
+            if keys.any_pressed(codes) {
+                pan += v;
+            }
         }
-    }
-    rig.target_focus += pan.normalize_or_zero() * d * 0.9 * dt;
-    if keys.just_pressed(KeyCode::Home) {
-        rig.target_yaw = 0.0;
-        rig.target_zoom = DEFAULT_ZOOM;
-        rig.tilt = 0.0;
-    }
-    if keys.just_pressed(KeyCode::Tab) {
-        match rig.before_strategic.take() {
-            Some(z) => rig.target_zoom = z,
-            None => {
-                rig.before_strategic = Some(rig.target_zoom);
-                rig.target_zoom = 1.0;
-                rig.target_focus = rig.board / 2.0;
+        rig.target_focus += pan.normalize_or_zero() * d * 0.9 * dt;
+        if keys.just_pressed(KeyCode::Home) {
+            rig.target_yaw = 0.0;
+            rig.target_zoom = DEFAULT_ZOOM;
+            rig.tilt = 0.0;
+        }
+        if keys.just_pressed(KeyCode::Tab) {
+            match rig.before_strategic.take() {
+                Some(z) => rig.target_zoom = z,
+                None => {
+                    rig.before_strategic = Some(rig.target_zoom);
+                    rig.target_zoom = 1.0;
+                    rig.target_focus = rig.board / 2.0;
+                }
             }
         }
     }

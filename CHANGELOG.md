@@ -8,6 +8,29 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-29
+
+### Added
+
+- Clipboard paste (`Command+V` on macOS, `Ctrl+V` on Windows and Linux) in the
+  Name and Join Address text fields.
+- Standard macOS window shortcuts: `Command+W` to close and `Command+M` to
+  minimize.
+- Optional macOS lint and test job in CI.
+
+### Fixed
+
+- macOS LAN discovery: advertise and browse through native Bonjour (`dns_sd.h`
+  in `libSystem.dylib`) instead of raw UDP 5353 `mdns-sd` so macOS Local
+  Network Privacy honors `Info.plist`'s `NSBonjourServices`, triggers the
+  authorization prompt cleanly, updates open seats in place, and surfaces
+  `kDNSServiceErr_PolicyDenied` (and blocked UDP probe sends on any platform)
+  in both the host lobby and Join LAN game menu.
+- macOS keybindings: use `Command+Enter` (instead of `Option+Enter`) to toggle
+  fullscreen on macOS while keeping `Alt+Enter` on Windows, Linux, and Android;
+  suppress `Command`/`Control` chords from inserting characters into text
+  fields or triggering menu navigation, camera controls, and tool hotkeys.
+
 ## [0.1.6] - 2026-12-29
 
 ### Fixed
@@ -175,7 +198,8 @@ project's key, and Android won't install one over this one: uninstall
   installer, x86_64 and Arm), macOS (Apple silicon) and Android, with
   SHA-256 checksums and build provenance for each (SECURITY.md).
 
-[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/jm2/nodewright/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jm2/nodewright/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jm2/nodewright/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/jm2/nodewright/compare/v0.1.3...v0.1.4

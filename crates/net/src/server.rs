@@ -182,6 +182,7 @@ pub struct ServerHandle {
     pub fingerprint: Option<Fingerprint>,
     /// Non-fatal LAN discovery warning when advertising failed or degraded.
     pub discovery_warning: Option<String>,
+    discovery_blocked: Arc<AtomicBool>,
     inbound: mpsc::Sender<Inbound>,
     next_conn: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -262,16 +263,23 @@ pub fn start(cfg: ServerConfig) -> Result<ServerHandle, String> {
         _ => (None, None),
     };
 
+    let discovery_blocked = Arc::new(AtomicBool::new(
+        advert
+            .as_ref()
+            .is_some_and(discovery::Advert::permission_blocked),
+    ));
+    let blocked_t = discovery_blocked.clone();
     let advert_port = addr.map(|a| a.port());
     let s = stop.clone();
     let game = std::thread::Builder::new()
         .name("nodewright-game".into())
-        .spawn(move || Game::new(cfg, advert, advert_port, fingerprint).run(in_rx, s))
+        .spawn(move || Game::new(cfg, advert, advert_port, fingerprint, blocked_t).run(in_rx, s))
         .map_err(|e| e.to_string())?;
     Ok(ServerHandle {
         addr,
         fingerprint,
         discovery_warning,
+        discovery_blocked,
         inbound: in_tx,
         next_conn,
         stop,
@@ -312,6 +320,11 @@ impl ServerHandle {
     /// multicast lock or receives local-network permission).
     pub fn refresh_discovery(&self) {
         let _ = self.inbound.send(Inbound::RefreshAdvert);
+    }
+
+    /// Whether the OS appears to be blocking LAN discovery while hosting.
+    pub fn discovery_blocked(&self) -> bool {
+        self.discovery_blocked.load(Ordering::Relaxed)
     }
 
     /// Where others on the LAN can join this game, best first: the
@@ -441,6 +454,7 @@ struct Game {
     advert: Option<discovery::Advert>,
     advert_port: Option<u16>,
     advert_retry: Option<(Instant, u8)>,
+    discovery_blocked: Arc<AtomicBool>,
     fingerprint: Option<Fingerprint>,
 }
 
@@ -450,6 +464,7 @@ impl Game {
         advert: Option<discovery::Advert>,
         advert_port: Option<u16>,
         fingerprint: Option<Fingerprint>,
+        discovery_blocked: Arc<AtomicBool>,
     ) -> Game {
         let n = cfg.seats.len() as u16;
         let starts = sim::maps::ring_starts(cfg.w, cfg.h, n, cfg.rules.core_size);
@@ -492,6 +507,7 @@ impl Game {
             advert,
             advert_port,
             advert_retry: None,
+            discovery_blocked,
             fingerprint,
         }
     }
@@ -519,6 +535,12 @@ impl Game {
             }
             self.stand_in_for_the_away();
             self.retry_advert();
+            self.discovery_blocked.store(
+                self.advert
+                    .as_ref()
+                    .is_some_and(discovery::Advert::permission_blocked),
+                Ordering::Relaxed,
+            );
             match self.phase {
                 Phase::Lobby { starts_at: Some(t) } if Instant::now() >= t => {
                     self.phase = Phase::Running;

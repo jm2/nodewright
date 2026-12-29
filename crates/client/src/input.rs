@@ -124,23 +124,26 @@ pub fn pick_and_act(
     touch: Res<Gestures>,
     mut sfx: ResMut<SoundQueue>,
 ) {
-    // Tool selection.
-    for (code, i) in [
-        (KeyCode::Escape, 0),
-        (KeyCode::Digit1, 1),
-        (KeyCode::Digit2, 2),
-        (KeyCode::Digit3, 3),
-        (KeyCode::Digit4, 4),
-    ] {
-        if keys.just_pressed(code) {
-            ptr.tool = Tool::TRAY[i].0;
+    // Tool selection (ignore chords with Command, Control or Alt).
+    let no_mod = !crate::has_non_shift_modifier(&keys);
+    if no_mod {
+        for (code, i) in [
+            (KeyCode::Escape, 0),
+            (KeyCode::Digit1, 1),
+            (KeyCode::Digit2, 2),
+            (KeyCode::Digit3, 3),
+            (KeyCode::Digit4, 4),
+        ] {
+            if keys.just_pressed(code) {
+                ptr.tool = Tool::TRAY[i].0;
+            }
         }
     }
     if buttons.just_pressed(MouseButton::Right) {
         ptr.tool = Tool::Select;
     }
     let mut pad_act = false;
-    let mut clear = keys.just_pressed(KeyCode::KeyX);
+    let mut clear = no_mod && keys.just_pressed(KeyCode::KeyX);
     for g in &gamepads {
         let idx = Tool::TRAY.iter().position(|t| t.0 == ptr.tool).unwrap_or(0);
         if g.just_pressed(GamepadButton::RightTrigger) {

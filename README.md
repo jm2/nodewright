@@ -41,7 +41,8 @@ The main menu sets up a skirmish against the AI, hosts or joins a LAN game,
 and holds your name and graphics settings (saved in
 `~/.config/nodewright/settings.txt`, or the platform's config folder). It
 works with mouse, keyboard (arrows, Enter, Esc) or gamepad (D-pad, A, B).
-Alt+Enter switches fullscreen on and off, in the menu or a match.
+Alt+Enter (Command+Enter on macOS) switches fullscreen on and off, in the menu
+or a match, and Ctrl+V (Command+V on macOS) pastes into name and address fields.
 In a match, Esc (with no tool held), Start or the Menu button opens the
 match menu. If the connection to the host drops mid-match, the game
 reconnects by itself and you keep your seat; an AI plays it for you after a
