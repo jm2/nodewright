@@ -166,6 +166,17 @@ impl Menu {
         self.browser.is_some()
     }
 
+    /// The Host setup page is open (about to host on the LAN).
+    pub fn hosting_setup(&self) -> bool {
+        self.page == Some(Page::Host)
+    }
+
+    /// Show or clear a short status note under the current menu items.
+    #[cfg(target_os = "android")]
+    pub fn set_note(&mut self, note: Option<String>) {
+        self.note = note;
+    }
+
     /// The row with the focus.
     pub fn focus(&self) -> usize {
         self.focus
@@ -216,6 +227,15 @@ impl Menu {
                 Err(e) => self.note = Some(format!("LAN discovery isn't available: {e}")),
             }
         }
+    }
+
+    /// Recreate the LAN browser from scratch (after Android grants
+    /// `ACCESS_LOCAL_NETWORK`, so any mDNS daemon started before the grant
+    /// opens fresh multicast sockets).
+    #[cfg(target_os = "android")]
+    pub fn restart_browser(&mut self) {
+        self.browser = None;
+        self.refresh_browser();
     }
 
     pub fn open(&mut self, page: Page) {
@@ -1735,6 +1755,8 @@ pub fn watch(
     let ended = matches!(session.status, Status::Over | Status::Closed(_));
     if ended {
         menu.over_since.get_or_insert(now);
+    } else {
+        menu.over_since = None;
     }
     match *screen {
         Screen::Game => {
@@ -1748,6 +1770,8 @@ pub fn watch(
                 && menu.page != Some(Page::Result)
             {
                 menu.open(Page::Result);
+            } else if !ended && menu.page == Some(Page::Result) {
+                menu.close();
             }
         }
         Screen::Menu => {

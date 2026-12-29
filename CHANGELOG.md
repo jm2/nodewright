@@ -8,6 +8,24 @@ its release notes: release.yml publishes it with the packages
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-29
+
+### Fixed
+
+- Android 17 (API 37): declare `android.permission.ACCESS_LOCAL_NETWORK` and
+  request it at runtime when hosting, browsing, or joining LAN games (and
+  re-probe / re-announce automatically once granted), plus acquire the Wi-Fi
+  multicast lock before hosting starts.
+- Windows Defender Firewall: keep an explicit non-zero wildcard TCP listener
+  open while hosting or browsing LAN games so Windows shows its "Allow access"
+  prompt instead of ignoring ephemeral port `0` / immediately-closed probes.
+- QUIC LAN hosting reliability (Android and Windows): disable UDP segmentation
+  offload (`GSO`/`USO`) and backport upstream `quinn-udp` fixes for Android
+  `sendmsg` `EIO` cmsg fallback (`quinn#2719`), Windows wildcard IPv4
+  `WSAEINVAL` `IP_PKTINFO` retry (`quinn#2957`), Windows USO probe cleanup
+  (`quinn#2824`), per-socket `WSARecvMsg` resolution (`quinn#2825`), and
+  IPv6-only `IPV6_V6ONLY` querying (`quinn#2922`).
+
 ## [0.1.5] - 2026-12-27
 
 ### Fixed
@@ -157,7 +175,8 @@ project's key, and Android won't install one over this one: uninstall
   installer, x86_64 and Arm), macOS (Apple silicon) and Android, with
   SHA-256 checksums and build provenance for each (SECURITY.md).
 
-[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/jm2/nodewright/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/jm2/nodewright/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jm2/nodewright/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/jm2/nodewright/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jm2/nodewright/compare/v0.1.2...v0.1.3

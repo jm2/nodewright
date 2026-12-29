@@ -327,6 +327,35 @@ impl Session {
         self.browser.is_some() || self.hosting.is_some()
     }
 
+    /// This session uses the local network (hosting, browsing, or joining).
+    #[cfg(target_os = "android")]
+    pub fn uses_local_network(&self) -> bool {
+        self.on_lan() || self.remote.is_some()
+    }
+
+    /// Re-announce a hosted LAN advert or re-probe a `--find` browser (for
+    /// example after Android acquires its Wi-Fi multicast lock or receives
+    /// local-network permission), and retry a pending remote join if it was
+    /// blocked before permission was granted.
+    pub fn refresh_lan(&mut self) {
+        if let Some(s) = &self.server {
+            s.lock().expect("server lock").refresh_discovery();
+        }
+        if let Some(b) = &self.browser {
+            b.lock().expect("browser lock").refresh();
+        }
+        if matches!(self.status, Status::Connecting | Status::Closed(_))
+            && let Some((addr, pin)) = self.remote
+        {
+            self.link = Some(Mutex::new(Box::new(net::connect(
+                addr,
+                pin,
+                &self.opts.name,
+            ))));
+            self.status = Status::Connecting;
+        }
+    }
+
     /// The rules in play: the default ruleset with the host's win settings.
     pub fn rules(&self) -> sim::Ruleset {
         let mut r = sim::Ruleset::default();
