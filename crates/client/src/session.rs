@@ -853,15 +853,14 @@ mod tests {
         drop(host);
         drop(server);
         s.handle(LinkEvent::Lost("timed out".into()), clock);
-        // Each try fails; time runs fast so the deadline passes.
-        assert!(run(&mut s, &mut clock, 40.0, |s| matches!(
+        assert!(s.retry.is_some());
+        // Past the reconnect window with no way back in meanwhile: it stops trying.
+        s.poll(clock + RETRY_FOR + 1.0);
+        assert!(s.retry.is_none());
+        assert_eq!(
             s.status,
-            Status::Closed(_)
-        )));
-        let Status::Closed(why) = &s.status else {
-            unreachable!()
-        };
-        assert!(why.starts_with("Lost the connection to the host"), "{why}");
+            Status::Closed("Lost the connection to the host (timed out).".into())
+        );
     }
 
     #[test]

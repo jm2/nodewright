@@ -642,7 +642,7 @@ pub fn update(
             if s.discovery_blocked() {
                 if cfg!(target_os = "macos") {
                     out.push_str(
-                        "\nLAN discovery blocked — allow Local Network in System Settings, or join by address.",
+                        "\nLocal network access blocked — enable Nodewright in System Settings > Privacy & Security > Local Network, then quit and reopen.",
                     );
                 } else {
                     out.push_str(
