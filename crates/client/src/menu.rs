@@ -1755,6 +1755,8 @@ pub fn watch(
     let ended = matches!(session.status, Status::Over | Status::Closed(_));
     if ended {
         menu.over_since.get_or_insert(now);
+    } else {
+        menu.over_since = None;
     }
     match *screen {
         Screen::Game => {
@@ -1768,6 +1770,8 @@ pub fn watch(
                 && menu.page != Some(Page::Result)
             {
                 menu.open(Page::Result);
+            } else if !ended && menu.page == Some(Page::Result) {
+                menu.close();
             }
         }
         Screen::Menu => {
