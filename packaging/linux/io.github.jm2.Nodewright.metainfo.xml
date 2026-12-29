@@ -49,6 +49,11 @@
     <content_attribute id="violence-fantasy">mild</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.1.6" date="2026-12-29">
+      <description>
+        <p>Fixes LAN hosting and discovery on Android 17 and Windows: declares and requests Android's runtime ACCESS_LOCAL_NETWORK permission, acquires the Wi-Fi multicast lock before hosting, keeps an explicit-port TCP listener open on Windows so Defender Firewall prompts reliably, disables QUIC UDP segmentation offload, and backports upstream quinn-udp Android/Windows fixes.</p>
+      </description>
+    </release>
     <release version="0.1.5" date="2026-12-27">
       <description>
         <p>Fixes the Android Mali Vulkan crash 2–3 seconds after launch by backporting upstream wgpu-hal descriptor pool fragmentation recovery, poolSizeCount hardening, and VK_EXT_image_robustness fallback.</p>
