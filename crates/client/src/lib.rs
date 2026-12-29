@@ -7,6 +7,7 @@ mod alerts;
 mod android;
 mod camera;
 mod claims;
+mod clipboard;
 mod hud;
 mod input;
 mod menu;
@@ -464,7 +465,7 @@ pub fn run(cli: Launch) {
         })
         .add_systems(
             PreUpdate,
-            (back_is_escape, fullscreen_key).after(InputSystems),
+            (back_is_escape, fullscreen_key, macos_window_shortcuts).after(InputSystems),
         )
         .add_systems(
             Startup,
@@ -831,10 +832,79 @@ fn back_is_escape(logical: Res<ButtonInput<Key>>, mut keys: ResMut<ButtonInput<K
     }
 }
 
-/// Alt+Enter turns fullscreen on and off, anywhere in the game.
+/// Platform shortcut convention: macOS uses Command (`Super`) for fullscreen
+/// (`Command+Enter`), paste (`Command+V`), close (`Command+W`), and minimize
+/// (`Command+M`); other desktop/windowed platforms use `Alt+Enter` and `Ctrl+V`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutStyle {
+    MacOs,
+    Standard,
+}
+
+pub(crate) const SHORTCUT_STYLE: ShortcutStyle = if cfg!(target_os = "macos") {
+    ShortcutStyle::MacOs
+} else {
+    ShortcutStyle::Standard
+};
+
+pub(crate) const FULLSCREEN_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "Command+Enter"
+} else {
+    "Alt+Enter"
+};
+
+pub(crate) fn fullscreen_mod_for(keys: &ButtonInput<KeyCode>, style: ShortcutStyle) -> bool {
+    match style {
+        ShortcutStyle::MacOs => keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]),
+        ShortcutStyle::Standard => keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
+    }
+}
+
+pub(crate) fn fullscreen_mod_pressed(keys: &ButtonInput<KeyCode>) -> bool {
+    fullscreen_mod_for(keys, SHORTCUT_STYLE)
+}
+
+pub(crate) fn has_command_or_control(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_pressed([
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+    ])
+}
+
+pub(crate) fn has_non_shift_modifier(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_pressed([
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+    ])
+}
+
+pub(crate) fn paste_chord_for(keys: &ButtonInput<KeyCode>, style: ShortcutStyle) -> bool {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let mods_ok = match style {
+        ShortcutStyle::MacOs => cmd && !ctrl && !alt && !shift,
+        ShortcutStyle::Standard => ctrl && !cmd && !alt && !shift,
+    };
+    mods_ok && keys.just_pressed(KeyCode::KeyV)
+}
+
+pub(crate) fn paste_chord(keys: &ButtonInput<KeyCode>) -> bool {
+    paste_chord_for(keys, SHORTCUT_STYLE)
+}
+
+/// Command+Enter (macOS) or Alt+Enter (other platforms) turns fullscreen on
+/// and off, anywhere in the game.
 #[cfg(not(target_os = "android"))]
 fn fullscreen_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut settings: ResMut<Settings>) {
-    if alt_enter(&mut keys) {
+    if fullscreen_chord_for(&mut keys, SHORTCUT_STYLE) {
         settings.fullscreen = !settings.fullscreen;
         settings.save();
     }
@@ -844,12 +914,68 @@ fn fullscreen_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut settings: ResMut<S
 /// is the system's to keep, not a setting of ours.
 #[cfg(target_os = "android")]
 fn fullscreen_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut recheck: ResMut<SystemBarRecheck>) {
-    if alt_enter(&mut keys) {
+    if fullscreen_chord_for(&mut keys, SHORTCUT_STYLE) {
         if let Err(e) = android::toggle_fullscreen() {
             warn!("Couldn't switch fullscreen: {e}");
         } else {
             recheck.0 = Some(0.35);
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowAction {
+    Close,
+    Minimize,
+}
+
+fn macos_window_action_for(
+    keys: &mut ButtonInput<KeyCode>,
+    style: ShortcutStyle,
+) -> Option<WindowAction> {
+    if style != ShortcutStyle::MacOs {
+        return None;
+    }
+    let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let other = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+    ]);
+    if !cmd || other {
+        return None;
+    }
+    if keys.just_pressed(KeyCode::KeyW) {
+        keys.clear_just_pressed(KeyCode::KeyW);
+        return Some(WindowAction::Close);
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        keys.clear_just_pressed(KeyCode::KeyM);
+        return Some(WindowAction::Minimize);
+    }
+    None
+}
+
+/// Standard macOS window shortcuts (`Command+W` to close, `Command+M` to
+/// minimize), matching `Command+Q` and `Command+H` from winit's app menu.
+fn macos_window_shortcuts(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    match macos_window_action_for(&mut keys, SHORTCUT_STYLE) {
+        Some(WindowAction::Close) => {
+            exit.write(AppExit::Success);
+        }
+        Some(WindowAction::Minimize) => {
+            for mut w in &mut windows {
+                w.set_minimized(true);
+            }
+        }
+        None => {}
     }
 }
 
@@ -905,11 +1031,12 @@ fn exit_if_finishing(mut life: MessageReader<AppLifecycle>, mut exit: MessageWri
     }
 }
 
-/// Whether Alt+Enter was just pressed, and if so, use up the Enter press,
-/// so the menu doesn't also act on it. Runs before the menu reads the keys.
-fn alt_enter(keys: &mut ButtonInput<KeyCode>) -> bool {
+/// Whether the platform fullscreen chord (`Command+Enter` on macOS,
+/// `Alt+Enter` elsewhere) was just pressed, and if so, consume the Enter press
+/// so the menu doesn't also act on it. Runs in `PreUpdate` before the menu.
+fn fullscreen_chord_for(keys: &mut ButtonInput<KeyCode>, style: ShortcutStyle) -> bool {
     let enter = [KeyCode::Enter, KeyCode::NumpadEnter];
-    if !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) || !keys.any_just_pressed(enter) {
+    if !fullscreen_mod_for(keys, style) || !keys.any_just_pressed(enter) {
         return false;
     }
     for k in enter {
@@ -1664,30 +1791,100 @@ mod tests {
         }
     }
 
-    /// Alt+Enter is one press of the fullscreen key and takes the Enter
-    /// press, so a menu row isn't chosen as well; Enter or Alt alone isn't.
+    /// Fullscreen chord is Command+Enter on macOS (Option+Enter ignored) and
+    /// Alt+Enter elsewhere (Super+Enter ignored), consuming the Enter press.
     #[test]
-    fn alt_enter_counts_once_and_uses_up_the_enter() {
-        let mut keys = ButtonInput::<KeyCode>::default();
-        keys.press(KeyCode::Enter);
-        assert!(!alt_enter(&mut keys));
-        assert!(keys.just_pressed(KeyCode::Enter));
-
-        for (alt, enter) in [
-            (KeyCode::AltLeft, KeyCode::Enter),
-            (KeyCode::AltRight, KeyCode::NumpadEnter),
+    fn fullscreen_chord_respects_platform_and_consumes_enter() {
+        for (style, want_mods, ignore_mod) in [
+            (
+                ShortcutStyle::Standard,
+                [KeyCode::AltLeft, KeyCode::AltRight],
+                KeyCode::SuperLeft,
+            ),
+            (
+                ShortcutStyle::MacOs,
+                [KeyCode::SuperLeft, KeyCode::SuperRight],
+                KeyCode::AltLeft,
+            ),
         ] {
             let mut keys = ButtonInput::<KeyCode>::default();
-            keys.press(alt);
-            assert!(!alt_enter(&mut keys));
-            keys.clear(); // the next frame: Alt still held
-            keys.press(enter);
-            assert!(alt_enter(&mut keys));
-            assert!(!keys.just_pressed(enter) && keys.pressed(enter));
-            // Held down, it doesn't count again.
+            keys.press(KeyCode::Enter);
+            assert!(!fullscreen_chord_for(&mut keys, style));
+            assert!(keys.just_pressed(KeyCode::Enter));
+
+            // The other platform's modifier must not toggle fullscreen.
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(ignore_mod);
             keys.clear();
-            assert!(!alt_enter(&mut keys));
+            keys.press(KeyCode::Enter);
+            assert!(!fullscreen_chord_for(&mut keys, style));
+            assert!(keys.just_pressed(KeyCode::Enter));
+
+            for (modifier, enter) in [
+                (want_mods[0], KeyCode::Enter),
+                (want_mods[1], KeyCode::NumpadEnter),
+            ] {
+                let mut keys = ButtonInput::<KeyCode>::default();
+                keys.press(modifier);
+                assert!(!fullscreen_chord_for(&mut keys, style));
+                keys.clear(); // next frame: modifier still held
+                keys.press(enter);
+                assert!(fullscreen_chord_for(&mut keys, style));
+                assert!(!keys.just_pressed(enter) && keys.pressed(enter));
+                // Held down, it doesn't count again.
+                keys.clear();
+                assert!(!fullscreen_chord_for(&mut keys, style));
+            }
         }
+    }
+
+    #[test]
+    fn macos_window_and_paste_shortcuts_follow_platform_conventions() {
+        // Command+W closes and Command+M minimizes on macOS only.
+        for (key, expected) in [
+            (KeyCode::KeyW, WindowAction::Close),
+            (KeyCode::KeyM, WindowAction::Minimize),
+        ] {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::SuperLeft);
+            keys.clear();
+            keys.press(key);
+            assert_eq!(
+                macos_window_action_for(&mut keys, ShortcutStyle::Standard),
+                None
+            );
+            assert_eq!(
+                macos_window_action_for(&mut keys, ShortcutStyle::MacOs),
+                Some(expected)
+            );
+            assert!(!keys.just_pressed(key));
+
+            // Extra modifiers suppress Cmd+W / Cmd+M.
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::SuperLeft);
+            keys.press(KeyCode::ShiftLeft);
+            keys.clear();
+            keys.press(key);
+            assert_eq!(
+                macos_window_action_for(&mut keys, ShortcutStyle::MacOs),
+                None
+            );
+        }
+
+        // Paste is Cmd+V on macOS and Ctrl+V elsewhere.
+        let mut cmd_v = ButtonInput::<KeyCode>::default();
+        cmd_v.press(KeyCode::SuperLeft);
+        cmd_v.clear();
+        cmd_v.press(KeyCode::KeyV);
+        assert!(paste_chord_for(&cmd_v, ShortcutStyle::MacOs));
+        assert!(!paste_chord_for(&cmd_v, ShortcutStyle::Standard));
+
+        let mut ctrl_v = ButtonInput::<KeyCode>::default();
+        ctrl_v.press(KeyCode::ControlLeft);
+        ctrl_v.clear();
+        ctrl_v.press(KeyCode::KeyV);
+        assert!(paste_chord_for(&ctrl_v, ShortcutStyle::Standard));
+        assert!(!paste_chord_for(&ctrl_v, ShortcutStyle::MacOs));
     }
 
     /// A solo match runs on this app's own server, so it pauses and mutes

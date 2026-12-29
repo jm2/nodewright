@@ -49,6 +49,11 @@
     <content_attribute id="violence-fantasy">mild</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.1.7" date="2026-12-29">
+      <description>
+        <p>Switches macOS LAN discovery to native Bonjour (DNS-SD via libSystem) so Local Network Privacy honors Info.plist and surfaces blocked permissions in the lobby and Join menu; switches macOS fullscreen toggle to Command+Enter, adds Command+W/Command+M window shortcuts, adds clipboard paste (Command+V / Ctrl+V) in menu text fields, and prevents Command/Control chords from leaking into text entry, menus, or gameplay.</p>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-29">
       <description>
         <p>Fixes LAN hosting and discovery on Android 17 and Windows: declares and requests Android's runtime ACCESS_LOCAL_NETWORK permission, acquires the Wi-Fi multicast lock before hosting, keeps an explicit-port TCP listener open on Windows so Defender Firewall prompts reliably, disables QUIC UDP segmentation offload, and backports upstream quinn-udp Android/Windows fixes.</p>

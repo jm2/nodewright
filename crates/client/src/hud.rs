@@ -639,6 +639,17 @@ pub fn update(
                 join_hint(&s.reach, addr.port()),
                 fp.short()
             ));
+            if s.discovery_blocked() {
+                if cfg!(target_os = "macos") {
+                    out.push_str(
+                        "\nLocal network access blocked — enable Nodewright in System Settings > Privacy & Security > Local Network, then quit and reopen.",
+                    );
+                } else {
+                    out.push_str(
+                        "\nLAN discovery blocked by firewall or permissions — join by address.",
+                    );
+                }
+            }
         }
         t.0 = out;
     }
